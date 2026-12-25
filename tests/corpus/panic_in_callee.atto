@@ -1,0 +1,10 @@
+// Output before the panic is flushed; the panic stops the whole program.
+fnc grow(int n): int {
+    stdio.println(n);
+    if n == 0 { return 0; }
+    return grow(n * 1000);
+}
+
+pub fnc main(): int {
+    return grow(7);
+}

@@ -1,0 +1,15 @@
+fnc clamp(int x, int lo, int hi): int {
+    return x < lo ? lo : x > hi ? hi : x;
+}
+
+pub fnc main(): int {
+    stdio.println(clamp(-5, 0, 10));
+    stdio.println(clamp(5, 0, 10));
+    stdio.println(clamp(50, 0, 10));
+    let x = 3;
+    let y = x >= 3 ? x * 10 : 0 - x;
+    stdio.println(y);
+    stdio.println(x != 3);
+    stdio.println(x <= 2);
+    return y;
+}

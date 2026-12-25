@@ -2,7 +2,7 @@
 
 # atto-source.c
 
-Planned AttoLang backend that lowers checked typed IR to portable C11, built by gcc, clang, tcc or CompCert. **Repository bootstrap only:** no compiler, runtime or verification claim is implied by this README.
+AttoLang backend that lowers checked typed IR to portable C11, built by gcc, clang, tcc or CompCert. **Status: M0, closed scalar programs only.** See [Current scope](#current-scope-m0) for exactly what runs today.
 
 ## Backend design role
 
@@ -14,6 +14,34 @@ Planned AttoLang backend that lowers checked typed IR to portable C11, built by 
 - **Guest parity:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Pin exact source tree and toolchain; report `passed`, `failed`, `unsupported` or `not executed`.
 - **Shared and target requirements:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles).
 
-## Development status
+## Current scope (M0)
 
-This repository was empty when this README was authored. Implementation arrives through reviewed pull requests with executed evidence.
+`attoc-c` takes one `.atto` file through the shared checked frontend from [atto-source.llvm](https://github.com/atto-lang/atto-source.llvm) (`frontend/`, crate `atto-compiler-browser`, pinned by commit in `Cargo.toml`). It then emits one C11 translation unit.
+
+- **Lowered:** `int` (checked signed 64-bit) and `bool`; functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; `/` by divisors the checker proves safe; `stdio.print`/`println` of ints, bools and string literals.
+- **Rejected with `E_C_UNSUPPORTED`:** floats, string values, classes and heap objects, enums and ADTs, actors, generators, throw/trap, and every other import.
+- **Not yet:** `#line` mapping (the typed IR has no spans), the actor runtime, CompCert and embedded targets.
+
+The emitted-C rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md).
+
+## Building and testing
+
+```bash
+cargo build
+cargo test
+node tests/parity.mjs                   # CC=cc, -O0 and -O2
+CC=gcc SANITIZE=1 node tests/parity.mjs # UBSan + ASan
+PORTABLE=1 node tests/parity.mjs        # portable checked-math form
+CC=tcc STRICT=0 OPT_LEVELS=-O0 node tests/parity.mjs
+```
+
+`tests/parity.mjs` compiles every program in `tests/corpus/` two ways: attoc-c to a native binary, and the shared frontend to its reference guest Wasm, run under Node. It then compares stdout plus the final `RESULT:`/`PANIC:` line. Programs in `tests/unsupported/` must be rejected. Each case reports `passed`, `failed` or `not executed`, and a run where nothing executed is a failure.
+
+The reference is the frontend's **guest Wasm**, not the atto-source.llvm native AOT binary. Parity with LLVM native output is a later milestone.
+
+Manual compile:
+
+```bash
+target/debug/attoc-c program.atto -o program.c
+cc -std=c11 -O2 -I runtime program.c runtime/atto_rt.c -o program
+```

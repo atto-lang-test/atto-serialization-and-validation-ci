@@ -1,0 +1,12 @@
+// Eager condition combinators and the And/Or/Xor builtins.
+pub fnc main(): int {
+    let a = true;
+    let b = false;
+    stdio.println(Xor(a, b));
+    stdio.println(And(a, b));
+    stdio.println(Or(a, b));
+    stdio.println(a && !b);
+    if a, !b { stdio.println(1); } else if b { stdio.println(2); } else { stdio.println(3); }
+    if b | false { stdio.println(4); } else { stdio.println(5); }
+    return 0;
+}

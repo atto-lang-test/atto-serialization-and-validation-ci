@@ -1,0 +1,8 @@
+// Division by proven-safe literal divisors; truncates toward zero.
+pub fnc main(): int {
+    let x = 17;
+    stdio.println(x / 3);
+    stdio.println((0 - x) / 4);
+    stdio.println(x / -5);
+    return 0;
+}
