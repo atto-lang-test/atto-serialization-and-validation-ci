@@ -31,3 +31,11 @@ Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overf
 - `PANIC:<code>`, then exit status 101, with stdout flushed first.
 
 `tests/parity.mjs` compares stdout and that status line with the reference guest Wasm, compiled from the same source by the same frontend.
+
+## Comparison with LLVM native output
+
+`tests/llvm_parity.mjs` compares stdout and how the program ended with binaries built by `oreslang-llvmc`. Its exit protocol differs from ours, so the comparison has limits:
+
+- **Overflow** there is `llvm.trap`: a signal with no panic code. The test requires a trap wherever attoc-c panics, but only the guest Wasm comparison checks the code.
+- **Main's result** there is the exit status. Values outside 0 to 255 become 1, so the test fails any corpus program whose result is 1 or out of range instead of guessing.
+- **Output before a trap** can be lost there, because the runtime prints from a writer thread that the trap doesn't drain. The test links `tests/support/llvm_trap_flush.c`, which drains it and then lets the original signal end the process.

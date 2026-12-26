@@ -1,0 +1,16 @@
+// Full truth tables for the builtins, plus bool parameters and branches.
+fnc table(bool a, bool b): int {
+    stdio.println(And(a, b));
+    stdio.println(Or(a, b));
+    stdio.println(Xor(a, b));
+    if a { stdio.println(1); } else { stdio.println(2); }
+    return 0;
+}
+
+pub fnc main(): int {
+    let w = table(false, false);
+    let x = table(false, true);
+    let y = table(true, false);
+    let z = table(true, true);
+    return w + x + y + z;
+}

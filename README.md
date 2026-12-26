@@ -37,7 +37,14 @@ CC=tcc STRICT=0 OPT_LEVELS=-O0 node tests/parity.mjs
 
 `tests/parity.mjs` compiles every program in `tests/corpus/` two ways: attoc-c to a native binary, and the shared frontend to its reference guest Wasm, run under Node. It then compares stdout plus the final `RESULT:`/`PANIC:` line. Programs in `tests/unsupported/` must be rejected. Each case reports `passed`, `failed` or `not executed`, and a run where nothing executed is a failure.
 
-The reference is the frontend's **guest Wasm**, not the atto-source.llvm native AOT binary. Parity with LLVM native output is a later milestone.
+### Parity with LLVM native output
+
+```bash
+LLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm scripts/build_llvm_reference.sh build/llvm-reference
+LLVM_CLANG=clang-18 node tests/llvm_parity.mjs
+```
+
+`tests/llvm_parity.mjs` compares the same corpus with native binaries from `oreslang-llvmc`, the C++ compiler in atto-source.llvm, built at the commit pinned in `Cargo.toml`. That compiler has its own parser and checker, so it can expose frontend bugs that the guest Wasm comparison can't. Programs it rejects are listed with their expected diagnostic in `tests/llvm_unsupported.json` and reported as `unsupported`; any other rejection fails. See [docs/C_CONTRACT.md](docs/C_CONTRACT.md#comparison-with-llvm-native-output) for what is and isn't compared.
 
 Manual compile:
 
