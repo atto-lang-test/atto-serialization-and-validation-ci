@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    let a = 3037000500;
+    stdio.println(a * a);
+    return 0;
+}

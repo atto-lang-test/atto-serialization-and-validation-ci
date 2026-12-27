@@ -1,0 +1,17 @@
+// Arguments are evaluated left to right; each print runs exactly once.
+fnc show(int n): int {
+    stdio.print(n);
+    stdio.print(" ");
+    return n;
+}
+
+fnc combine(int a, int b, int c): int {
+    return a * 100 + b * 10 + c;
+}
+
+pub fnc main(): int {
+    let r = combine(show(1), show(2), show(3));
+    stdio.println("");
+    stdio.println(r);
+    return 0;
+}

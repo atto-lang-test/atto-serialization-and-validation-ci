@@ -1,0 +1,7 @@
+pub fnc main(): int {
+    stdio.println("before");
+    let big = 9223372036854775807;
+    stdio.println(big + 1);
+    stdio.println("after");
+    return 0;
+}

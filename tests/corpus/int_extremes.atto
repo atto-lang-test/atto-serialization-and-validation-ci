@@ -1,0 +1,13 @@
+// Arithmetic at the edges of int64 that must not panic.
+pub fnc main(): int {
+    let max = 9223372036854775807;
+    let min = -9223372036854775808;
+    stdio.println(max);
+    stdio.println(min);
+    stdio.println(max + min);
+    stdio.println(min + 1);
+    stdio.println(-max);
+    stdio.println(3037000499 * 3037000499);
+    stdio.println(-3037000499 * 3037000499);
+    return 0;
+}

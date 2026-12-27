@@ -1,0 +1,4 @@
+// A void main returns 0 to the host.
+pub fnc main(): void {
+    stdio.println(5);
+}

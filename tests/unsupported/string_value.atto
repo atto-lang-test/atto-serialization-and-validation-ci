@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    let s = "abc";
+    stdio.println(s);
+    return 0;
+}

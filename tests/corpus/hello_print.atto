@@ -1,0 +1,9 @@
+// String literals, ints and bools through stdio.
+pub fnc main(): int {
+    stdio.println("hello from atto-source.c");
+    stdio.print("answer=");
+    stdio.println(42);
+    stdio.println(true);
+    stdio.println(!true);
+    return 7;
+}
