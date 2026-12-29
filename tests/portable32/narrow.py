@@ -1,0 +1,50 @@
+"""Compile and link the emitted arithmetic guest. No startup or board execution."""
+import os
+from pathlib import Path
+import subprocess
+from elftools.elf.elffile import ELFFile
+
+
+def link_narrow(tmp, runtime):
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    linker = Path(sysroot) / "lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+    clang = os.environ.get("ATTO_CLANG", "clang-19")
+    harness = tmp / "narrow.c"
+    harness.write_text(r"""
+#include "guest.c"
+_Static_assert(sizeof(int)==2 && sizeof(void*)==2, "small ABI");
+_Static_assert(_Alignof(void*)==ALIGN && _Alignof(int64_t)==ALIGN, "alignment");
+/* Keep the operand and operation choices live even at -Os. */
+int64_t evaluate(int64_t a, int64_t b, int64_t op) {
+    return atto_fn0_calc(a, b, op);
+}
+/* Link-only panic sink. Board startup and fault handling are outside this test. */
+_Noreturn void atto_panic(int32_t code) {
+    for (;;) { __asm__ volatile ("" :: "r"((unsigned char)code)); }
+}
+""")
+    for target, flags, machine, align in [
+        ("avr", ["-mmcu=atmega328p"], "EM_AVR", 1),
+        ("msp430-none-elf", [], "EM_MSP430", 2),
+    ]:
+        obj, image = tmp / (target + ".o"), tmp / (target + ".elf")
+        subprocess.run([clang, "-target", target, *flags, "-Os", "-Werror", "-std=c11",
+                        "-ffreestanding", "-DATTO_SOFT_I64", f"-DALIGN={align}",
+                        "-I", runtime, "-c", harness, "-o", obj], check=True)
+        subprocess.run([linker, "-flavor", "gnu", "--no-undefined", "-Ttext=0x100",
+                        "-e", "evaluate", obj, "-o", image], check=True)
+        with image.open("rb") as stream:
+            elf = ELFFile(stream)
+            if (elf["e_type"], elf["e_machine"], elf.little_endian) != ("ET_EXEC", machine, True):
+                raise RuntimeError(f"{target}: incompatible ELF")
+            symbols = elf.get_section_by_name(".symtab")
+            for symbol in symbols.iter_symbols():
+                if symbol.name and symbol["st_shndx"] == "SHN_UNDEF":
+                    raise RuntimeError(f"{target}: unresolved {symbol.name}")
+            for name in ("evaluate", "atto_guest_main", "atto_panic"):
+                matches = symbols.get_symbol_by_name(name) or []
+                if len(matches) != 1 or matches[0]["st_info"]["type"] != "STT_FUNC" or not matches[0]["st_size"]:
+                    raise RuntimeError(f"{target}: missing function {name}")
+                if name == "evaluate" and matches[0]["st_value"] != elf["e_entry"]:
+                    raise RuntimeError(f"{target}: wrong entry")
+            print(target, "linked only, .text bytes", elf.get_section_by_name(".text").data_size)
