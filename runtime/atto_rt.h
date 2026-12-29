@@ -6,7 +6,8 @@
  * Panic codes match the guest Wasm ABI (atto.browser.guest.v2):
  *   1 = integer overflow, 2 = division by zero.
  *
- * Checked arithmetic has two forms with identical results:
+ * Checked arithmetic has three forms with identical results:
+ *   - ATTO_SOFT_I64 for freestanding targets without wide multiply/divide helpers;
  *   - compiler builtins on gcc and clang;
  *   - portable range checks elsewhere (tcc, CompCert), or when
  *     ATTO_PORTABLE_CHECKED is defined.
@@ -36,7 +37,7 @@ void atto_print_newline(void);
 /* Entry point defined by every generated translation unit. */
 int64_t atto_guest_main(void);
 
-#if !defined(ATTO_PORTABLE_CHECKED) && (defined(__GNUC__) || defined(__clang__)) \
+#if !defined(ATTO_SOFT_I64) && !defined(ATTO_PORTABLE_CHECKED) && (defined(__GNUC__) || defined(__clang__)) \
     && !defined(__TINYC__) && !defined(__COMPCERT__)
 #define ATTO_CHECKED_FORM "builtin"
 static inline int64_t atto_add64(int64_t a, int64_t b) {
@@ -55,7 +56,11 @@ static inline int64_t atto_mul64(int64_t a, int64_t b) {
     return r;
 }
 #else
+#if defined(ATTO_SOFT_I64)
+#define ATTO_CHECKED_FORM "soft-i64"
+#else
 #define ATTO_CHECKED_FORM "portable"
+#endif
 static inline int64_t atto_add64(int64_t a, int64_t b) {
     if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) atto_panic(ATTO_PANIC_OVERFLOW);
     return a + b;
@@ -64,6 +69,36 @@ static inline int64_t atto_sub64(int64_t a, int64_t b) {
     if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) atto_panic(ATTO_PANIC_OVERFLOW);
     return a - b;
 }
+#if defined(ATTO_SOFT_I64)
+/* Unsigned magnitude also represents |INT64_MIN|. Every shift is by a
+ * constant so the compiler can lower it to word operations on ARM32. */
+static inline uint64_t atto_mag64(int64_t x) {
+    return x < 0 ? UINT64_C(0) - (uint64_t)x : (uint64_t)x;
+}
+static inline int64_t atto_signed64(uint64_t mag, int negative) {
+    if (mag > (uint64_t)INT64_MAX) {
+        if (negative && mag == (UINT64_C(1) << 63)) return INT64_MIN;
+        atto_panic(ATTO_PANIC_OVERFLOW);
+    }
+    return negative ? -(int64_t)mag : (int64_t)mag;
+}
+static inline int64_t atto_mul64(int64_t a, int64_t b) {
+    const int negative = (a < 0) != (b < 0);
+    const uint64_t limit = (uint64_t)INT64_MAX + (uint64_t)negative;
+    uint64_t x = atto_mag64(a), y = atto_mag64(b), product = 0;
+    while (y) {
+        if (y & 1) {
+            if (x > limit - product) atto_panic(ATTO_PANIC_OVERFLOW);
+            product += x;
+        }
+        y >>= 1;
+        if (!y) break;
+        if (x > (limit >> 1)) atto_panic(ATTO_PANIC_OVERFLOW);
+        x <<= 1;
+    }
+    return atto_signed64(product, negative);
+}
+#else
 static inline int64_t atto_mul64(int64_t a, int64_t b) {
     if (a > 0) {
         if (b > 0) { if (a > INT64_MAX / b) atto_panic(ATTO_PANIC_OVERFLOW); }
@@ -75,6 +110,7 @@ static inline int64_t atto_mul64(int64_t a, int64_t b) {
     return a * b;
 }
 #endif
+#endif
 
 static inline int64_t atto_neg64(int64_t a) {
     if (a == INT64_MIN) atto_panic(ATTO_PANIC_OVERFLOW);
@@ -83,7 +119,23 @@ static inline int64_t atto_neg64(int64_t a) {
 static inline int64_t atto_div64(int64_t a, int64_t b) {
     if (b == 0) atto_panic(ATTO_PANIC_DIV_ZERO);
     if (a == INT64_MIN && b == -1) atto_panic(ATTO_PANIC_OVERFLOW);
+#if defined(ATTO_SOFT_I64)
+    uint64_t dividend = atto_mag64(a), divisor = atto_mag64(b);
+    uint64_t quotient = 0, remainder = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        /* remainder < divisor <= 2^63, so the next shift fits. */
+        remainder = (remainder << 1) | (dividend >> 63);
+        dividend <<= 1;
+        quotient <<= 1;
+        if (remainder >= divisor) {
+            remainder -= divisor;
+            quotient |= 1;
+        }
+    }
+    return atto_signed64(quotient, (a < 0) != (b < 0));
+#else
     return a / b;
+#endif
 }
 
 #endif /* ATTO_RT_H */

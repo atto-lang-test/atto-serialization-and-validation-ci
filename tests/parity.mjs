@@ -8,6 +8,7 @@
 //   OPT_LEVELS  space-separated optimisation flags (default "-O0 -O2")
 //   SANITIZE=1  add -fsanitize=undefined,address with no recovery
 //   PORTABLE=1  force the portable checked-math form (-DATTO_PORTABLE_CHECKED)
+//   SOFT_I64=1  use freestanding shift-based arithmetic
 //   STRICT=0    drop -pedantic-errors and -Werror (for compilers without them)
 //
 // Every compared case prints one line: `passed`, `failed` or `not executed`.
@@ -23,6 +24,7 @@ const cc = process.env.CC || 'cc';
 const opts = (process.env.OPT_LEVELS || '-O0 -O2').split(/\s+/).filter(Boolean);
 const strict = process.env.STRICT !== '0';
 const sanitize = process.env.SANITIZE === '1';
+const soft = process.env.SOFT_I64 === '1';
 const portable = process.env.PORTABLE === '1';
 
 function run(cmd, args, opts = {}) {
@@ -34,7 +36,7 @@ function run(cmd, args, opts = {}) {
 const ccVersion = run(cc, ['--version']).stdout.split('\n')[0];
 console.log(`# attoc-c: ${run(attoc, ['--version']).stdout.trim()}`);
 console.log(`# cc: ${cc} (${ccVersion})`);
-console.log(`# node: ${process.version}; flags: ${opts.join(' ')}${sanitize ? ' +ubsan/asan' : ''}${portable ? ' +portable-checked' : ''}`);
+console.log(`# node: ${process.version}; flags: ${opts.join(' ')}${sanitize ? ' +ubsan/asan' : ''}${portable ? ' +portable-checked' : ''}${soft ? ' +soft-i64' : ''}`);
 
 async function reference(wasmBytes) {
   let out = '';
@@ -86,6 +88,7 @@ try {
     ...(strict ? ['-pedantic-errors', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                   '-Wno-unused-variable', '-Wno-unused-but-set-variable'] : []),
     ...(sanitize ? ['-fsanitize=undefined,address', '-fno-sanitize-recover=all'] : []),
+    ...(soft ? ['-DATTO_SOFT_I64'] : []),
     ...(portable ? ['-DATTO_PORTABLE_CHECKED'] : []),
   ];
 
