@@ -17,6 +17,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install narrow-target code generators
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang-19
       - name: Execute one emitted program on AMD64, ARM32, ARM64, RV32, RV64 and WASM32
         run: |
           set -euo pipefail
