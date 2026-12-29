@@ -31,7 +31,7 @@ _Noreturn void atto_panic(int32_t code) {
         subprocess.run([clang, "-target", target, *flags, "-Os", "-Werror", "-std=c11",
                         "-ffreestanding", "-DATTO_SOFT_I64", f"-DALIGN={align}",
                         "-I", runtime, "-c", harness, "-o", obj], check=True)
-        subprocess.run([linker, "-flavor", "gnu", "--no-undefined", "-Ttext=0x100",
+        subprocess.run([linker, "-flavor", "gnu", "--no-undefined", "--image-base=0", "-Ttext=0x100",
                         "-e", "evaluate", obj, "-o", image], check=True)
         with image.open("rb") as stream:
             elf = ELFFile(stream)
