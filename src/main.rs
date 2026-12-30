@@ -10,8 +10,14 @@ use std::process::ExitCode;
 #[cfg(feature = "native-session-v1")]
 mod native_session;
 
+mod machine_v1;
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--machine-v1") {
+        return machine_v1::run(&args);
+    }
+
     if args.first().map(String::as_str) == Some("--native-session-v1") {
         #[cfg(feature = "native-session-v1")]
         if let Some(unit) = native_session::emit(&args[1..]) {
