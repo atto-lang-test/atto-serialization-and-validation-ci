@@ -1,4 +1,4 @@
-"""Compile a checked Atto function and run it on six targets."""
+"""Compile a checked Atto function and run it on eight targets."""
 from pathlib import Path
 import hashlib
 import itertools
@@ -53,7 +53,7 @@ def vectors(tmp):
     for group, rows in (("values", ok), ("failures", bad)):
         print(group, "generated:", sum(r[2] != 4 for r in rows),
               "helper only:", sum(r[2] == 4 for r in rows))
-    return [r[3] for r in bad]
+    return ok, bad
 
 
 # Architecture, mode, ELF machine, pointer bits, stack, return address,
@@ -104,11 +104,12 @@ def emulate(path, errors, arch):
 def run(tmp):
     from narrow import link_narrow
     subprocess.run([ROOT / "target/debug/attoc-c", HERE / "calc.atto", "-o", tmp / "guest.c"], check=True)
-    errors = vectors(tmp)
+    ok, bad = vectors(tmp)
+    errors = [r[3] for r in bad]
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("native comparison requires Linux AMD64")
     print("emitted C SHA256", hashlib.sha256((tmp / "guest.c").read_bytes()).hexdigest())
-    link_narrow(tmp, ROOT / "runtime")
+    link_narrow(tmp, ROOT / "runtime", ok, bad)
     native = tmp / "amd64"
     subprocess.run(["gcc", "-std=c11", "-O2", "-DADDRESS_BITS=64", "-DNATIVE_AMD64",
                     "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I", tmp,

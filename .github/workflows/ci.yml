@@ -17,9 +17,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Install narrow-target code generators
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang-19
-      - name: Execute one emitted program on AMD64, ARM32, ARM64, RV32, RV64 and WASM32
+      - name: Install narrow-target code generators and simulators
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang-19 libsimavr-dev mspdebug
+      - name: Execute one emitted program on AMD64, ARM32, ARM64, RV32, RV64, WASM32, AVR and MSP430
         run: |
           set -euo pipefail
           cargo build --locked
