@@ -7,8 +7,22 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+#[cfg(feature = "native-session-v1")]
+mod native_session;
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--native-session-v1") {
+        #[cfg(feature = "native-session-v1")]
+        if let Some(unit) = native_session::emit(&args[1..]) {
+            return match std::io::stdout().lock().write_all(unit.as_bytes()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(2),
+            };
+        }
+        eprintln!("E_NATIVE_DENIED_OR_INVALID");
+        return ExitCode::FAILURE;
+    }
     let mut wasm = false;
     if let Some(first) = args.first() {
         match first.as_str() {
