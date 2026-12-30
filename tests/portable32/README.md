@@ -17,9 +17,13 @@ and M0 panic codes with an exact Python oracle. This does not qualify
 ordinary typed error handling, physical hardware or real-time behavior.
 
 The same run requires Clang 19 (override with `ATTO_CLANG`) and the Linux
-AMD64 Rust toolchain's rust-lld. It also links the emitted C for AVR
-ATmega328P and the MSP430 small model. A public entry keeps the operands
-and operation dynamic. The linker receives no standard libraries. CI checks
-the alignment, ELF machine, entry and symbols. These synthetic images have
-a panic sink and no reset vector or board startup. They are link evidence
-only. Do not flash them.
+AMD64 Rust toolchain's rust-lld. Install `libsimavr-dev` and `mspdebug` for
+direct CPU simulation of ATmega328P and MSP430 small-model code. Both use
+the same vectors as AMD64, with a fresh simulator for each case. Inputs
+come from RAM at 0x200. The runner checks all eight output bytes and a
+separate status byte. A panic must leave the output sentinel intact.
+A breakpoint at the completion function bounds each run together with
+a host timeout. AVR also has an instruction cycle limit.
+
+The linker receives no standard libraries. These synthetic images start
+at a test entry without board startup or a reset vector. Do not flash them.
