@@ -52,3 +52,20 @@ Manual compile:
 target/debug/attoc-c program.atto -o program.c
 cc -std=c11 -O2 -I runtime program.c runtime/atto_rt.c -o program
 ```
+
+## Optional Linux native sessions
+
+The default C11 compiler still denies native sessions. For the hosted preview
+set ATTO_LLVM_ROOT to an absolute trusted checkout of atto-source.llvm with
+native-deps/handle_plan.hpp. Build with
+`cargo build --locked --features native-session-v1`. This uses a digest-pinned
+C++17 header at build time, independent of the existing scalar frontend pin.
+Use a native Linux build with GNU sha256sum, ar and libstdc++. Run
+`sh tests/native-session.sh` to check the feature.
+
+Use `attoc-c --native-session-v1 regular archive_store session_blocking HASH /absolute/input.atto`
+to emit C11. Link with the matching LLVM native-deps/launch.c and session.h.
+Follow the host grant and invocation contract in LLVM native-deps/README.md.
+Tenant execution is prohibited. This host-specific path is outside portable
+and CompCert qualification. It supports the straight-line archive session
+profile and does not change ordinary Atto import resolution.
