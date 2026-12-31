@@ -46,6 +46,18 @@ LLVM_CLANG=clang-18 node tests/llvm_parity.mjs
 
 `tests/llvm_parity.mjs` compares the same corpus with native binaries from `oreslang-llvmc`, the C++ compiler in atto-source.llvm, built at the commit pinned in `Cargo.toml`. That compiler has its own parser and checker, so it can expose frontend bugs that the guest Wasm comparison can't. Programs it rejects are listed with their expected diagnostic in `tests/llvm_unsupported.json` and reported as `unsupported`; any other rejection fails. See [docs/C_CONTRACT.md](docs/C_CONTRACT.md#comparison-with-llvm-native-output) for what is and isn't compared.
 
+### Random programs
+
+```bash
+node tests/fuzz.mjs --count 200                        # C against guest Wasm
+FUZZ_LLVM=1 LLVM_CLANG=clang-18 node tests/fuzz.mjs    # and against LLVM native
+node tests/fuzz.mjs --seed 42 --count 1                # replay one program
+```
+
+`tests/fuzz.mjs` generates valid programs, compiles each one every way and compares the results. The same seed always gives the same program. A failing program is shrunk and saved in `build/fuzz-failures/`. `FUZZ_LLVM=1` switches to the smaller set of syntax that `oreslang-llvmc` also accepts.
+
+**Known reference bug:** the pinned frontend's guest Wasm always evaluates the second argument of `And(a, b)` and `Or(a, b)`. The [language contract](https://github.com/atto-lang/atto-spec/blob/main/docs/CANONICAL_BOOLEAN_OPERATORS_V1.md) skips it once the first decides, and so do attoc-c and LLVM. `tests/llvm_only/` holds the test for this, compared only with LLVM.
+
 Manual compile:
 
 ```bash

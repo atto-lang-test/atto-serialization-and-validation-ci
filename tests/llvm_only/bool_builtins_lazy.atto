@@ -1,0 +1,21 @@
+// And and Or skip their second argument once the first decides; Xor never does.
+fnc say(int id, bool value): bool {
+    stdio.println(id);
+    return value;
+}
+
+// Overflows if it is ever called with a large argument.
+fnc big(int n): bool {
+    return n * 1000 > 0;
+}
+
+pub fnc main(): int {
+    stdio.println(And(say(1, false), say(2, true)));
+    stdio.println(And(say(3, true), say(4, true)));
+    stdio.println(Or(say(5, true), say(6, false)));
+    stdio.println(Or(say(7, false), say(8, true)));
+    stdio.println(Xor(say(9, true), say(10, true)));
+    stdio.println(And(false, big(9223372036854775807)));
+    stdio.println(Or(true, big(9223372036854775807)));
+    return 0;
+}

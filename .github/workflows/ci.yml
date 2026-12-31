@@ -85,3 +85,26 @@ jobs:
         run: cargo build --locked
       - name: Differential parity against LLVM native output
         run: CC=gcc LLVM_CLANG=clang-18 node tests/llvm_parity.mjs
+      - name: Random programs against guest Wasm and LLVM native output
+        run: CC=gcc SANITIZE=0 LLVM_CLANG=clang-18 FUZZ_LLVM=1 JOBS=4 node tests/fuzz.mjs --count 400
+
+  fuzz:
+    name: random programs (${{ matrix.cc }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Different seeds per compiler, so together they cover more programs.
+        include:
+          - { cc: gcc,   seed: 1 }
+          - { cc: clang, seed: 100001 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build attoc-c
+        run: cargo build --locked
+      - name: Random programs against guest Wasm
+        run: CC=${{ matrix.cc }} JOBS=4 node tests/fuzz.mjs --seed ${{ matrix.seed }} --count 400
