@@ -1,0 +1,11 @@
+// A library unit: no main, one private helper, int and bool in both directions.
+fnc square(int x): int { return x * x; }
+
+pub fnc scale(int value, bool negate): int {
+  if negate do return 0 - square(value); fi
+  return square(value);
+}
+
+pub fnc is_square_of(int value, int root): bool { return square(root) == value; }
+
+pub fnc both(bool a, bool b): bool { return a && b; }
