@@ -42,13 +42,14 @@ console.log(`# node: ${process.version}; flags: ${opts.join(' ')}${sanitize ? ' 
 async function reference(wasmBytes) {
   let out = '';
   let instance;
-  const dec = new TextDecoder();
+  const dec = new TextDecoder('utf-8', { ignoreBOM: true });
   const imports = {
     atto: {
       print_i64: (n) => { out += n.toString(); },
       print_f64: (v) => { out += javaDouble(v); },
       print_bool: (b) => { out += b ? 'true' : 'false'; },
       print_str: (off, len) => {
+        if (len === 0) return; // with only empty literals, no memory is exported
         out += dec.decode(new Uint8Array(instance.exports.memory.buffer, off, len));
       },
       print_newline: () => { out += '\n'; },

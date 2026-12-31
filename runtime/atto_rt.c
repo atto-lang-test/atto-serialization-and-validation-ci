@@ -7,6 +7,7 @@
  */
 #include "atto_rt.h"
 #include "atto_rt_f64.h"
+#include "atto_rt_str.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -79,6 +80,28 @@ void atto_print_bool(int32_t value) { fputs(value ? "true" : "false", stdout); }
 
 void atto_print_str(const unsigned char *bytes, uint32_t len) {
     if (len) fwrite(bytes, 1, len, stdout);
+}
+
+/* 1 MiB, like the reference. A program that joins more can be built with a
+ * larger value, in multiples of 8 and below 1 GiB. */
+#ifndef ATTO_HEAP_BYTES
+#define ATTO_HEAP_BYTES 1048576
+#endif
+#if ATTO_HEAP_BYTES < 8 || ATTO_HEAP_BYTES % 8 != 0 || ATTO_HEAP_BYTES >= 1073741824
+#error "ATTO_HEAP_BYTES must be a multiple of 8, below 1 GiB"
+#endif
+static unsigned char heap[ATTO_HEAP_BYTES];
+static uint32_t heap_used;
+
+void atto_heap_init(uint32_t used) {
+    heap_used = used < ATTO_HEAP_BYTES ? (used + 7) & ~UINT32_C(7) : ATTO_HEAP_BYTES;
+}
+
+unsigned char *atto_alloc(uint32_t size) {
+    unsigned char *p = heap + heap_used;
+    if (size > ATTO_HEAP_BYTES - heap_used) atto_panic(ATTO_PANIC_HEAP);
+    heap_used += size;
+    return p;
 }
 
 void atto_print_newline(void) { putchar('\n'); }

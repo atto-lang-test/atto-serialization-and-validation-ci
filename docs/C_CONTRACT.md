@@ -4,8 +4,8 @@ attoc-c emits strict C11 with no undefined behaviour for any input it accepts. T
 
 | Rule | Status |
 | --- | --- |
-| Generated code includes only `atto_rt.h`, which includes only `<stdint.h>` and `<stddef.h>`. A program with doubles also includes `atto_rt_f64.h`, which adds `<float.h>` | Implemented; checked by `tests/emit.rs` |
-| Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1, `double` is C `double` | Implemented |
+| Generated code includes only `atto_rt.h`, which includes only `<stdint.h>` and `<stddef.h>`. A program with doubles also includes `atto_rt_f64.h`, which adds `<float.h>`. One with string values also includes `atto_rt_str.h`, which adds `<string.h>` | Implemented; checked by `tests/emit.rs` |
+| Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1, `double` is C `double`, `string` is the struct `atto_str` | Implemented |
 | Signed `+ - *`, unary `-` and `Integer.div_trunc` only through `atto_add64`, `atto_sub64`, `atto_mul64`, `atto_neg64` and `atto_div64` | Implemented |
 | Every subexpression with an effect gets its own temporary, emitted left to right | Implemented; checked by `tests/corpus/call_order.atto` |
 | `And` and `Or` evaluate the second argument only when the first doesn't decide; `Xor` always evaluates both | Implemented; checked by `tests/corpus/bool_builtins_lazy.atto` |
@@ -32,9 +32,17 @@ CI runs the parity corpus in both forms.
 - **Exact literals.** Constants are emitted in hexadecimal, so no C compiler's decimal parsing matters.
 - **Printing** follows Java's `Double.toString`. `atto_print_f64` finds the shortest digits with the C library's `snprintf` and `strtod`, which must round correctly, as glibc, musl and macOS do.
 
+## Strings
+
+`atto_str` is a pointer and a byte length over valid UTF-8, passed by value. CompCert needs `-fstruct-passing` for that; this has not been tried.
+
+- **Memory.** Literals point into the program's constant data and `trim` returns a view. Only `+` allocates, from one fixed area that is never freed. When it is full, the program panics with code 3. The area is 1 MiB less the program's literals, exactly as in the guest Wasm. `-DATTO_HEAP_BYTES=<n>` changes the size.
+- **Ordering** gives the sign of Java's `String.compareTo`, which compares UTF-16 units. That differs from byte order only when a character above U+FFFF meets one from U+E000 to U+FFFF.
+- **`trim`** drops characters up to U+0020 at both ends, like Java's `String.trim`.
+
 ## Panic and result protocol
 
-Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overflow and 2 is division by zero. The hosted runtime (`runtime/atto_rt.c`) writes one of these to stderr as its last line:
+Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overflow, 2 is division by zero and 3 is string memory full. Code 6, recursion too deep, is not implemented here. The hosted runtime (`runtime/atto_rt.c`) writes one of these to stderr as its last line:
 
 - `RESULT:<main result>`, then exit status 0;
 - `PANIC:<code>`, then exit status 101, with stdout flushed first.
