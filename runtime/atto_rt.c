@@ -33,9 +33,12 @@ void atto_unreachable(void) {
     exit(102);
 }
 
+/* A C program that links Atto library units has its own main. */
+#ifndef ATTO_RT_NO_MAIN
 int main(void) {
     int64_t result = atto_guest_main();
     fflush(stdout);
     fprintf(stderr, "RESULT:%" PRId64 "\n", result);
     return 0;
 }
+#endif

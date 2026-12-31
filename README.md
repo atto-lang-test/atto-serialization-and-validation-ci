@@ -20,6 +20,7 @@ AttoLang backend that lowers checked typed IR to portable C11, built by gcc, cla
 
 - **Lowered:** `int` (checked signed 64-bit) and `bool`; functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; `/` by divisors the checker proves safe; `stdio.print`/`println` of ints, bools and string literals.
 - **Rejected with `E_C_UNSUPPORTED`:** floats, string values, classes and heap objects, enums and ADTs, actors, generators, throw/trap, and every other import.
+- **Library units:** `--emit=c-library` compiles a file without `main` whose public functions use only `int` and `bool`. See [Linking a unit from C](#linking-a-unit-from-c).
 - **Not yet:** `#line` mapping (the typed IR has no spans), the actor runtime, CompCert and embedded targets.
 
 The emitted-C rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md).
@@ -64,6 +65,19 @@ Manual compile:
 target/debug/attoc-c program.atto -o program.c
 cc -std=c11 -O2 -I runtime program.c runtime/atto_rt.c -o program
 ```
+
+### Linking a unit from C
+
+The header comes from `attoc` in [atto-source.rs](https://github.com/atto-lang/atto-source.rs), and this compiler supplies the code behind it:
+
+```bash
+attoc --emit-header=c --unit core/scale tests/library/scale.atto > scale.atto.h
+target/debug/attoc-c --emit=c-library --unit core/scale --header scale.atto.h tests/library/scale.atto -o scale.c
+cc -std=c11 -Wmissing-prototypes -Werror -DATTO_RT_NO_MAIN -I runtime -I . \
+  tests/library/client.c scale.c runtime/atto_rt.c -o client
+```
+
+The generated C includes the header, so a C compiler rejects any signature the two compilers disagree on. The pinned frontend does not accept `define module` yet, so only file-scope units compile here. Rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md#library-units).
 
 ## Optional Linux native sessions
 

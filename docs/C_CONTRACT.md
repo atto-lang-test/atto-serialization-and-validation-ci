@@ -33,6 +33,16 @@ Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overf
 
 `tests/parity.mjs` compares stdout and that status line with the reference guest Wasm, compiled from the same source by the same frontend.
 
+## Library units
+
+`attoc-c --emit=c-library --unit <layer/name> --header <name.atto.h>` compiles one unit without `main`. `tests/library.rs` checks these rules:
+
+- Each `pub fnc` gets the external symbol `atto_<unit with _ for />_<name>`. Everything else stays `static`.
+- `int` is `int64_t` and `bool` is C `bool`, so a caller's value is 0 or 1 before guest code sees it.
+- The unit includes the generated `.atto.h`. A type or parameter count that differs is a C compile error, and `-Wmissing-prototypes -Werror` also rejects an export the header lacks.
+- A public declaration that is not a plain `int`/`bool` function is rejected, never left out. So are `main`, overloads and units that print.
+- The client owns `main`. Build `runtime/atto_rt.c` with `-DATTO_RT_NO_MAIN`. A panic still writes `PANIC:<code>` and exits the whole process with status 101.
+
 ## Comparison with LLVM native output
 
 `tests/llvm_parity.mjs` compares stdout and how the program ended with binaries built by `oreslang-llvmc`. Its exit protocol differs from ours, so the comparison has limits:
