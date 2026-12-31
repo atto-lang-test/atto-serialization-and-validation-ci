@@ -1,7 +1,7 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
-//! M0 scope: closed scalar programs (`int`, `bool`, functions, `if`, loops,
-//! `stdio.print`/`println` of ints, bools and string literals). Every other
+//! Scope: closed scalar programs (`int`, `bool`, `double`, functions, `if`,
+//! loops, `stdio.print`/`println` of those types and string literals). Every other
 //! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
 //! Emitted-C contract (see `docs/C_CONTRACT.md`):
@@ -9,10 +9,11 @@
 //! * every subexpression with an effect gets its own named temporary, so C's
 //!   unsequenced evaluation order never matters;
 //! * signed arithmetic only through the checked helpers in `atto_rt.h`;
+//! * `double` is IEEE binary64: one C operation per temporary, never fused;
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 use atto_compiler::ast::{BinOp, Type};
-use atto_compiler::check::{self, Builtin, Import, TExpr, TFunc, TProgram, TStmt, TE};
+use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::{lexer, parser, Diagnostic, Pos};
 use std::fmt::Write;
 
@@ -27,7 +28,7 @@ fn unsupported(what: impl std::fmt::Display) -> Diagnostic {
         // The typed IR carries no source spans yet.
         Pos { line: 1, col: 1 },
         "E_C_UNSUPPORTED",
-        format!("atto-source.c M0 does not lower {what}"),
+        format!("atto-source.c does not lower {what}"),
     )
 }
 
@@ -60,9 +61,26 @@ fn cty(t: Type) -> R<&'static str> {
     match t {
         Type::Int => Ok("int64_t"),
         Type::Bool => Ok("int32_t"),
+        Type::Float => Ok("double"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
     }
+}
+
+/// Exact C11 hexadecimal constant, so no C compiler's decimal rounding matters.
+fn c_double(v: f64) -> R<String> {
+    if !v.is_finite() {
+        return Err(unsupported("a double literal that is not finite"));
+    }
+    let bits = v.to_bits();
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let fraction = bits & ((1 << 52) - 1);
+    let hex = match (bits >> 52) & 0x7ff {
+        0 if fraction == 0 => "0.0".to_string(),
+        0 => format!("0x0.{fraction:013x}p-1022"),
+        exponent => format!("0x1.{fraction:013x}p{}", exponent as i64 - 1023),
+    };
+    Ok(if sign.is_empty() { hex } else { format!("({sign}{hex})") })
 }
 
 fn variant_name<T: std::fmt::Debug>(v: &T) -> String {
@@ -92,6 +110,8 @@ struct FnCx<'p> {
     /// Open loops: (label id, whether a `continue` targets it).
     loops: Vec<(usize, bool)>,
     depth: usize,
+    /// Whether any value is a `double`.
+    doubles: bool,
 }
 
 impl<'p> FnCx<'p> {
@@ -126,15 +146,30 @@ impl<'p> FnCx<'p> {
     /// temporary). Effects are emitted as statements, left to right.
     /// Void expressions return an empty string.
     fn atom(&mut self, e: &TE) -> R<String> {
+        self.doubles |= e.ty == Type::Float;
         Ok(match &e.e {
             TExpr::I64(n) if *n == i64::MIN => "INT64_MIN".into(),
             TExpr::I64(n) => format!("INT64_C({n})"),
+            TExpr::F64(v) => c_double(*v)?,
             TExpr::Bool(b) => (if *b { "1" } else { "0" }).into(),
             TExpr::Local(i) => format!("v{i}"),
             TExpr::Neg(a) => {
                 let x = self.atom(a)?;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = atto_neg64({x});"));
+                t
+            }
+            TExpr::FNeg(a) => {
+                let x = self.atom(a)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = -{x};"));
+                t
+            }
+            // Rounds to nearest, like every double operation.
+            TExpr::IntToFloat(a) => {
+                let x = self.atom(a)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = (double){x};"));
                 t
             }
             TExpr::Not(a) => {
@@ -148,13 +183,19 @@ impl<'p> FnCx<'p> {
                 let l = self.atom(a)?;
                 let r = self.atom(b)?;
                 let rhs = match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div if operand != Type::Int => {
-                        return Err(unsupported(format!("arithmetic on {operand:?}")))
+                    // IEEE arithmetic never panics: 1 / 0 is infinity.
+                    BinOp::Add if operand == Type::Float => format!("({l} + {r})"),
+                    BinOp::Sub if operand == Type::Float => format!("({l} - {r})"),
+                    BinOp::Mul if operand == Type::Float => format!("({l} * {r})"),
+                    BinOp::Div if operand == Type::Float => format!("({l} / {r})"),
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::DivTrunc if operand != Type::Int => {
+                        return Err(unsupported(format!("'{}' on {operand:?}", op.symbol())))
                     }
+                    BinOp::Div => return Err(unsupported("'/' on anything but doubles")),
                     BinOp::Add => format!("atto_add64({l}, {r})"),
                     BinOp::Sub => format!("atto_sub64({l}, {r})"),
                     BinOp::Mul => format!("atto_mul64({l}, {r})"),
-                    BinOp::Div => format!("atto_div64({l}, {r})"),
+                    BinOp::DivTrunc => format!("atto_div64({l}, {r})"),
                     BinOp::Eq => format!("({l} == {r})"),
                     BinOp::Ne => format!("({l} != {r})"),
                     BinOp::Lt => format!("({l} < {r})"),
@@ -169,23 +210,11 @@ impl<'p> FnCx<'p> {
                 self.line(&format!("{t} = {rhs};"));
                 t
             }
-            TExpr::Builtin(Builtin::Xor, a, b) => {
+            TExpr::Xor(a, b) => {
                 let l = self.atom(a)?;
                 let r = self.atom(b)?;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = ({l} ^ {r});"));
-                t
-            }
-            // And and Or skip the second argument once the first decides.
-            TExpr::Builtin(op @ (Builtin::And | Builtin::Or), a, b) => {
-                let l = self.atom(a)?;
-                let t = self.temp(e.ty)?;
-                self.line(&format!("{t} = {l};"));
-                let not = if *op == Builtin::Or { "!" } else { "" };
-                self.open(&format!("if ({not}{t})"));
-                let r = self.atom(b)?;
-                self.line(&format!("{t} = {r};"));
-                self.close("");
                 t
             }
             TExpr::Ternary(c, a, b) => {
@@ -220,6 +249,7 @@ impl<'p> FnCx<'p> {
                 let f = match value.ty {
                     Type::Int => "atto_print_i64",
                     Type::Bool => "atto_print_bool",
+                    Type::Float => "atto_print_f64",
                     other => return Err(unsupported(format!("printing {other:?}"))),
                 };
                 let v = self.atom(value)?;
@@ -347,8 +377,8 @@ fn signature(p: &TProgram, i: usize) -> R<String> {
     ))
 }
 
-fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<()> {
-    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1 };
+fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<bool> {
+    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, doubles: false };
     cx.stmts(&f.body)?;
     if f.ret == Type::Void {
         cx.line("return;");
@@ -365,7 +395,7 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<()> {
     }
     out.push_str(&cx.body);
     out.push_str("}\n\n");
-    Ok(())
+    Ok(cx.doubles || f.ret == Type::Float || f.params.iter().chain(&f.locals).any(|t| *t == Type::Float))
 }
 
 /// Emit one C11 translation unit for a checked program.
@@ -383,7 +413,7 @@ pub fn emit(p: &TProgram) -> R<String> {
         return Err(unsupported("throw or trap expressions"));
     }
     if let Some(bad) = p.imports.iter().find(|i| {
-        !matches!(i, Import::PrintI64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
+        !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
     }
@@ -392,13 +422,23 @@ pub fn emit(p: &TProgram) -> R<String> {
         return Err(unsupported("a main with parameters or a non-int result"));
     }
 
+    let mut functions = String::new();
+    let mut doubles = false;
+    for (i, f) in p.funcs.iter().enumerate() {
+        doubles |= function(p, i, f, &mut functions)?;
+    }
+
     let mut out = String::new();
     writeln!(
         out,
         "/* Generated by attoc-c {EMITTER_VERSION} (frontend atto-compiler-browser {FRONTEND_VERSION}). Do not edit. */"
     )
     .unwrap();
-    out.push_str("#include \"atto_rt.h\"\n\n");
+    out.push_str("#include \"atto_rt.h\"\n");
+    if doubles {
+        out.push_str("#include \"atto_rt_f64.h\"\n");
+    }
+    out.push('\n');
     // At least one byte so the array is valid C even without literals.
     let data: Vec<String> = if p.data.is_empty() {
         vec!["0".into()]
@@ -415,9 +455,7 @@ pub fn emit(p: &TProgram) -> R<String> {
         writeln!(out, "{};", signature(p, i)?).unwrap();
     }
     out.push('\n');
-    for (i, f) in p.funcs.iter().enumerate() {
-        function(p, i, f, &mut out)?;
-    }
+    out.push_str(&functions);
     let entry = fn_name(p, p.main)?;
     if main.ret == Type::Void {
         writeln!(out, "int64_t atto_guest_main(void) {{\n    {entry}();\n    return 0;\n}}").unwrap();

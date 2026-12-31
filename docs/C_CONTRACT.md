@@ -1,14 +1,14 @@
-# Emitted C contract (M0)
+# Emitted C contract
 
 attoc-c emits strict C11 with no undefined behaviour for any input it accepts. The rules below apply to every generated translation unit. A construct that can't meet them is rejected with `E_C_UNSUPPORTED`.
 
-| Rule | M0 status |
+| Rule | Status |
 | --- | --- |
-| Generated code includes only `atto_rt.h`, which includes only `<stdint.h>` and `<stddef.h>` | Implemented; checked by `tests/emit.rs` |
-| Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1 | Implemented |
-| Signed `+ - *`, unary `-` and `/` only through `atto_add64`, `atto_sub64`, `atto_mul64`, `atto_neg64` and `atto_div64` | Implemented |
+| Generated code includes only `atto_rt.h`, which includes only `<stdint.h>` and `<stddef.h>`. A program with doubles also includes `atto_rt_f64.h`, which adds `<float.h>` | Implemented; checked by `tests/emit.rs` |
+| Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1, `double` is C `double` | Implemented |
+| Signed `+ - *`, unary `-` and `Integer.div_trunc` only through `atto_add64`, `atto_sub64`, `atto_mul64`, `atto_neg64` and `atto_div64` | Implemented |
 | Every subexpression with an effect gets its own temporary, emitted left to right | Implemented; checked by `tests/corpus/call_order.atto` |
-| `And` and `Or` evaluate the second argument only when the first doesn't decide; `Xor` always evaluates both | Implemented; checked by `tests/llvm_only/bool_builtins_lazy.atto` |
+| `And` and `Or` evaluate the second argument only when the first doesn't decide; `Xor` always evaluates both | Implemented; checked by `tests/corpus/bool_builtins_lazy.atto` |
 | No GNU extensions (statement expressions, builtins outside `atto_rt.h`) | Implemented; compiled with `-std=c11 -pedantic-errors -Werror` |
 | Loops lower to `for (;;)` with `break`, and `continue` lowers to `goto` a label before the update | Implemented |
 | Output is a pure function of the source | Implemented; checked by `tests/emit.rs` |
@@ -23,6 +23,14 @@ attoc-c emits strict C11 with no undefined behaviour for any input it accepts. T
 - **portable** range checks on tcc, CompCert, or anywhere `ATTO_PORTABLE_CHECKED` is defined.
 
 CI runs the parity corpus in both forms.
+
+## Doubles
+
+`/` on two ints converts each to the nearest double and divides ([decision](https://github.com/atto-lang/atto-spec/blob/main/decisions/2026-12-31-int-division.md)). Double arithmetic never panics: `1 / 0` is infinity and `0 / 0` is NaN.
+
+- **One rounding per operation.** Each operation gets its own temporary. `atto_rt_f64.h` stops the build where C could still round differently: a `double` that isn't binary64, x87 excess precision, `-ffast-math`, or gcc outside an ISO mode such as `-std=c11`, where it fuses `a * b + c`.
+- **Exact literals.** Constants are emitted in hexadecimal, so no C compiler's decimal parsing matters.
+- **Printing** follows Java's `Double.toString`. `atto_print_f64` finds the shortest digits with the C library's `snprintf` and `strtod`, which must round correctly, as glibc, musl and macOS do.
 
 ## Panic and result protocol
 

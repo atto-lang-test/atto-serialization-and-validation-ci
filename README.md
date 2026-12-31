@@ -2,7 +2,7 @@
 
 # atto-source.c
 
-AttoLang backend that lowers checked typed IR to portable C11, built by gcc, clang, tcc or CompCert. **Status: M0, closed scalar programs only.** See [Current scope](#current-scope-m0) for exactly what runs today.
+AttoLang backend that lowers checked typed IR to portable C11, built by gcc, clang, tcc or CompCert. **Status: M0 plus doubles, closed scalar programs only.** See [Current scope](#current-scope) for exactly what runs today.
 
 ## Backend design role
 
@@ -14,12 +14,12 @@ AttoLang backend that lowers checked typed IR to portable C11, built by gcc, cla
 - **Guest parity:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Pin exact source tree and toolchain; report `passed`, `failed`, `unsupported` or `not executed`.
 - **Shared and target requirements:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles).
 
-## Current scope (M0)
+## Current scope
 
 `attoc-c` takes one `.atto` file through the shared checked frontend from [atto-source.llvm](https://github.com/atto-lang/atto-source.llvm) (`frontend/`, crate `atto-compiler-browser`, pinned by commit in `Cargo.toml`). It then emits one C11 translation unit.
 
-- **Lowered:** `int` (checked signed 64-bit) and `bool`; functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; `/` by divisors the checker proves safe; `stdio.print`/`println` of ints, bools and string literals.
-- **Rejected with `E_C_UNSUPPORTED`:** floats, string values, classes and heap objects, enums and ADTs, actors, generators, throw/trap, and every other import.
+- **Lowered:** `int` (checked signed 64-bit), `bool` and `double` (IEEE binary64; the shared frontend only accepts the name `float` so far); functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; `/`, which always gives a double; `Integer.div_trunc` by divisors the checker proves safe; `stdio.print`/`println` of ints, bools, doubles and string literals.
+- **Rejected with `E_C_UNSUPPORTED`:** string values, classes and heap objects, enums and ADTs, actors, generators, throw/trap, and every other import.
 - **Not yet:** `#line` mapping (the typed IR has no spans), the actor runtime, CompCert and embedded targets.
 
 The emitted-C rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md).
@@ -54,9 +54,7 @@ FUZZ_LLVM=1 LLVM_CLANG=clang-18 node tests/fuzz.mjs    # and against LLVM native
 node tests/fuzz.mjs --seed 42 --count 1                # replay one program
 ```
 
-`tests/fuzz.mjs` generates valid programs, compiles each one every way and compares the results. The same seed always gives the same program. A failing program is shrunk and saved in `build/fuzz-failures/`. `FUZZ_LLVM=1` switches to the smaller set of syntax that `oreslang-llvmc` also accepts.
-
-**Known reference bug:** the pinned frontend's guest Wasm always evaluates the second argument of `And(a, b)` and `Or(a, b)`. The [language contract](https://github.com/atto-lang/atto-spec/blob/main/docs/CANONICAL_BOOLEAN_OPERATORS_V1.md) skips it once the first decides, and so do attoc-c and LLVM. `tests/llvm_only/` holds the test for this, compared only with LLVM.
+`tests/fuzz.mjs` generates valid programs, compiles each one every way and compares the results. The same seed always gives the same program. A failing program is shrunk and saved in `build/fuzz-failures/`. `FUZZ_LLVM=1` switches to the smaller set of syntax that `oreslang-llvmc` also accepts, which has no doubles.
 
 Manual compile:
 

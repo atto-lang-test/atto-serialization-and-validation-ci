@@ -67,9 +67,9 @@ const count = { passed: 0, failed: 0, unsupported: 0 };
 const report = (kind, text) => { count[kind]++; console.log(`${kind} ${text}`); };
 const work = mkdtempSync(join(tmpdir(), 'atto-llvm-parity-'));
 try {
-  // tests/llvm_only holds programs the guest Wasm reference gets wrong.
-  const programs = new Map(['corpus', 'llvm_only'].flatMap((dir) => readdirSync(join(root, 'tests', dir))
-    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(root, 'tests', dir, f)])));
+  const corpus = join(root, 'tests', 'corpus');
+  const programs = new Map(readdirSync(corpus)
+    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(corpus, f)]));
   const names = [...programs.keys()].sort();
   for (const name of Object.keys(unsupported)) {
     if (!names.includes(name)) report('failed', `${name}: listed as unsupported but not in the corpus`);
@@ -93,14 +93,14 @@ try {
       writeFileSync(ll, ir.stdout);
       must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll, join(ref, 'NativeStringRegion.c'),
         join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', refExe]);
-      const want = run(refExe, [], 10000);
+      const want = run(refExe, []);
 
       const c = join(work, `${name}.c`);
       must(attoc, [src, '-o', c]);
       for (const opt of opts) {
         const exe = join(work, `${name}-c${opt}`);
         must(cc, ['-std=c11', opt, '-I', join(root, 'runtime'), c, join(root, 'runtime', 'atto_rt.c'), '-o', exe]);
-        const got = run(exe, [], 10000);
+        const got = run(exe, []);
         const last = got.stderr.trim().split('\n').pop();
         const result = got.status === 0 ? /^RESULT:(-?\d+)$/.exec(last)?.[1] : undefined;
         const panicked = got.status === 101 && /^PANIC:\d+$/.test(last);
