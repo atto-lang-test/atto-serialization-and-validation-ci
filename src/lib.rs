@@ -169,16 +169,23 @@ impl<'p> FnCx<'p> {
                 self.line(&format!("{t} = {rhs};"));
                 t
             }
-            TExpr::Builtin(op, a, b) => {
+            TExpr::Builtin(Builtin::Xor, a, b) => {
                 let l = self.atom(a)?;
                 let r = self.atom(b)?;
-                let sym = match op {
-                    Builtin::And => "&",
-                    Builtin::Or => "|",
-                    Builtin::Xor => "^",
-                };
                 let t = self.temp(e.ty)?;
-                self.line(&format!("{t} = ({l} {sym} {r});"));
+                self.line(&format!("{t} = ({l} ^ {r});"));
+                t
+            }
+            // And and Or skip the second argument once the first decides.
+            TExpr::Builtin(op @ (Builtin::And | Builtin::Or), a, b) => {
+                let l = self.atom(a)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {l};"));
+                let not = if *op == Builtin::Or { "!" } else { "" };
+                self.open(&format!("if ({not}{t})"));
+                let r = self.atom(b)?;
+                self.line(&format!("{t} = {r};"));
+                self.close("");
                 t
             }
             TExpr::Ternary(c, a, b) => {
