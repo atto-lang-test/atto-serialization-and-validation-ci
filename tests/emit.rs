@@ -58,6 +58,16 @@ fn objects_add_one_header_and_only_reachable_functions() {
 }
 
 #[test]
+fn plain_enums_need_no_header_and_options_take_memory_first() {
+    let c = atto_c::compile_to_c("define enum Color as\nRed\nGreen\nend\npub fnc main(): int { val c = Color.Green; return c == Color.Red ? 1 : 0; }").unwrap();
+    assert!(!c.contains("atto_rt_obj.h") && !c.contains("atto_heap_init"), "{c}");
+    let c = atto_c::compile_to_c("fnc n(): int { return 1; }\npub fnc main(): int { let Option<int> x = Some(n()); return 0; }").unwrap();
+    let main = &c[c.rfind("_main(void) {").unwrap() - 200..];
+    let (memory, payload) = (main.find("atto_object(2)").unwrap(), main.find("_n()").unwrap());
+    assert!(c.contains("atto_rt_obj.h") && memory < payload, "{c}");
+}
+
+#[test]
 fn a_double_never_becomes_an_int() {
     let err = atto_c::compile_to_c("pub fnc main(): int { val int n = 4 / 2; return n; }").unwrap_err();
     assert_eq!(err.code, "E_TYPE", "{err}");
@@ -66,7 +76,7 @@ fn a_double_never_becomes_an_int() {
 #[test]
 fn unsupported_constructs_fail_closed() {
     for src in [
-        "define enum Color as Red Green end\npub fnc main(): int { val c = Color.Red; return 0; }",
+        "fnc f(): int { throw Error(\"no\"); }\npub fnc main(): int { val r = trap f(); return 0; }",
     ] {
         let err = atto_c::compile_to_c(src).expect_err(src);
         assert_eq!(err.code, "E_C_UNSUPPORTED", "{src}: {err}");
