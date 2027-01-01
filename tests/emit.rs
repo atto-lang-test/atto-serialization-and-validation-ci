@@ -67,6 +67,15 @@ fn frontend_errors_pass_through_unchanged() {
 }
 
 #[test]
+fn reserved_words_never_name_a_module() {
+    for name in ["class", "class.foo", "foo.class", "ifnot", "foo.unless"] {
+        let source = format!("define module {name} {{ pub fnc one(): int {{ return 1; }} }}\npub fnc main(): int {{ return 1; }}");
+        let err = atto_c::compile_to_c(&source).expect_err(name);
+        assert!(format!("{err:?}").contains("E_RESERVED"), "{name}: {err:?}");
+    }
+}
+
+#[test]
 fn module_rules_come_from_the_shared_frontend() {
     let module = "define module foo.bar { fnc hidden(): int { return 1; } pub fnc one(): int { return 1; } }\n";
     for (main, code) in [
