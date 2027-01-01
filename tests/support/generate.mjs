@@ -6,9 +6,9 @@
 // the work that nested loops and calls can multiply up to.
 //
 // Dialects:
-//   full    everything attoc-c lowers, including doubles and strings
-//   common  the subset oreslang-llvmc also accepts: no doubles, string values, `while`, `else if`,
-//           `let mut`, void functions, shadowing or `,`/`|` conditions. A
+//   full    everything attoc-c lowers, including doubles, strings and classes
+//   common  the subset oreslang-llvmc also accepts: no doubles, string values, classes,
+//           `while`, `else if`, `let mut`, void functions, shadowing or `,`/`|` conditions. A
 //           `loop` comes first in its function, after its variables, and
 //           holds only int writes without division and branches. A `for`
 //           holds no `break` or `continue`. A conditional value calls no
@@ -35,7 +35,9 @@ export function generate(seed, dialect) {
 
   const lines = [];
   const funcs = []; // {name, params: [type], ret, cost}
+  const classes = []; // {name, fields: [{name, type}], params: [type], cost, methods: like funcs}
   let indent, vars, names, cost, mult, loopDepth, fn;
+  let inMethod = false;
   let pure = false; // inside a `common` `loop`
   let arms = 0; // conditional values around this expression
   const emit = (s) => lines.push('    '.repeat(indent) + s);
@@ -43,7 +45,8 @@ export function generate(seed, dialect) {
   const visible = (type, writable) => {
     const seen = new Set();
     return [...vars].reverse().filter((v) => !seen.has(v.name) && seen.add(v.name))
-      .filter((v) => v.type === type && (!writable || v.writable));
+      // The frontend refuses a write to an object's field inside a loop.
+      .filter((v) => v.type === type && (!writable || (v.writable && !(loopDepth > 0 && v.name.includes('.')))));
   };
 
   // Expressions are {s, p}: text and precedence. `at` adds parentheses only
@@ -62,6 +65,24 @@ export function generate(seed, dialect) {
     return { s: `${f.name}(${f.params.map((t) => expr(t, d - 1).s).join(', ')})`, p: 9 };
   };
 
+  const args = (params, d) => params.map((t) => expr(t, d).s).join(', ');
+  const create = (c, d) => {
+    cost += c.cost * mult;
+    return `new ${c.name}(${args(c.params, d)})`;
+  };
+  // A method call or field read, on a variable or on a new object.
+  const member = (type, d) => {
+    const from = [...visible('object').map((v) => [v.class, () => v.name]), ...classes.map((c) => [c, () => create(c, d - 1)])];
+    const choices = from.flatMap(([c, object]) => [
+      ...c.fields.filter((f) => f.type === type).map((f) => [0, () => `${object()}.${f.name}`]),
+      ...c.methods.filter((m) => m.ret === type).map((m) => [m.cost, () => `${object()}.${m.name}(${args(m.params, d - 1)})`]),
+    ]).filter(([c]) => c * mult + cost < BUDGET / 2);
+    if (!choices.length) return null;
+    const [c, text] = pick(choices);
+    cost += c * mult;
+    return { s: text(), p: 9 };
+  };
+
   function expr(type, d) {
     const names = visible(type);
     if (d <= 0) {
@@ -71,6 +92,10 @@ export function generate(seed, dialect) {
       if (type === 'string') return { s: `"${pick(STRINGS)}"`, p: 9 };
       if (chance(0.3)) return { s: chance(0.5) ? 'true' : 'false', p: 9 };
       return { s: `${at(expr('int', 0), 6)} ${pick(['<', '>=', '!='])} ${at(expr('int', 0), 6)}`, p: 5 };
+    }
+    if (classes.length && chance(0.12)) {
+      const e = member(type, d);
+      if (e) return e;
     }
     const k = below(100);
     const fs = pure || (!full && arms > 0) ? [] : callable(type);
@@ -148,6 +173,8 @@ export function generate(seed, dialect) {
   };
   const type = () => (full && chance(0.32) ? pick(['float', 'string']) : chance(0.72) ? 'int' : 'bool');
   const print = () => {
+    const objects = visible('object');
+    if (objects.length && chance(0.25)) return emit(`stdio.println(${pick(objects).name});`);
     const what = chance(0.12) ? `"${pick(STRINGS)}"` : expr(type(), 3).s;
     emit(`stdio.${chance(0.85) ? 'println' : 'print'}(${what});`);
   };
@@ -162,11 +189,22 @@ export function generate(seed, dialect) {
     emit('}');
   };
   const declare = (t, value, writable) => {
-    const old = full && chance(0.08) ? visible(t).filter((v) => v.depth < indent) : [];
+    const old = full && chance(0.08) ? visible(t).filter((v) => v.depth < indent && !v.name.includes('.')) : [];
     const name = old.length ? pick(old).name : fresh({ int: 'n', bool: 'b', float: 'x', string: 's' }[t]);
     const form = full && chance(0.5) ? (writable ? 'let mut' : 'let') : `let ${t}`;
     emit(`${form} ${name} = ${value};`);
     vars.push({ name, type: t, writable, depth: indent });
+  };
+  const declareObject = () => {
+    const c = pick(classes);
+    const same = visible('object').filter((v) => v.class === c);
+    const writable = chance(0.6);
+    // The frontend does not admit object copies inside a method.
+    const value = same.length && !inMethod && chance(0.4) ? `copy! ${pick(same).name}` : create(c, 2);
+    const name = fresh('o');
+    emit(`let ${writable ? 'mut ' : ''}${c.name} ${name} = ${value};`);
+    vars.push({ name, type: 'object', class: c, writable, depth: indent });
+    for (const f of c.fields) vars.push({ name: `${name}.${f.name}`, type: f.type, writable, depth: indent });
   };
   const some = (n, d) => { for (let i = 0; i < n; i++) statement(d); };
 
@@ -236,6 +274,7 @@ export function generate(seed, dialect) {
       const targets = visible('int', true).filter((v) => v.depth === 1);
       return emit(targets.length ? `${pick(targets).name} = ${expr('int', 3).s};` : 'if false { break; }');
     }
+    if (classes.length && chance(0.15)) return declareObject();
     const k = below(100);
     if (k < 24) return print();
     if (k < 46) {
@@ -254,14 +293,19 @@ export function generate(seed, dialect) {
     declare(t, expr(t, 2).s, true);
   }
 
-  const define = (f, params, size) => {
-    fn = f; indent = 0; vars = []; names = 0; cost = 1; mult = 1; loopDepth = 0;
+  // A method must copy a string field to return it, pass it on or store it.
+  const ownField = (f) => ({
+    name: f.type === 'string' ? `(copy! self.${f.name})` : `self.${f.name}`, type: f.type, writable: false, depth: 0,
+  });
+  const define = (f, params, size, self = null) => {
+    fn = f; inMethod = self !== null; indent = self ? 1 : 0; names = 0; cost = 1; mult = 1; loopDepth = 0;
+    vars = self ? self.fields.map(ownField) : [];
     const sig = params.map((t) => {
       const name = fresh('p');
       vars.push({ name, type: t, writable: false, depth: 0 });
       return `${t} ${name}`;
     });
-    block(`${f.name === 'main' ? 'pub ' : ''}fnc ${f.name}(${sig.join(', ')}): ${f.ret}`, () => {
+    block(`${self ? 'pub mtd' : f.name === 'main' ? 'pub fnc' : 'fnc'} ${f.name}(${sig.join(', ')}): ${f.ret}`, () => {
       if (!full && chance(0.4)) {
         for (let i = below(3); i >= 0; i--) declare('int', literal().s, true);
         loop(2, true);
@@ -275,8 +319,41 @@ export function generate(seed, dialect) {
     });
     f.cost = cost;
   };
+  const DEFAULTS = { int: () => literal().s, bool: () => pick(['true', 'false']), float: () => pick(DOUBLES), string: () => `"${pick(STRINGS)}"` };
+  const defineClass = () => {
+    const c = { name: `C${classes.length}`, params: [], methods: [], cost: 1 };
+    c.fields = Array.from({ length: 1 + below(5) }, (_, i) => ({ name: `f${i}`, type: type() }));
+    c.params = Array.from({ length: below(4) }, type);
+    lines.push(`define class ${c.name} as`);
+    for (const f of c.fields) lines.push(`    pub let ${f.type} ${f.name} = ${DEFAULTS[f.type]()};`);
+    indent = 1; names = 0; cost = 1; mult = 1; loopDepth = 0; vars = [];
+    const sig = c.params.map((t) => {
+      const name = fresh('p');
+      vars.push({ name, type: t, writable: false, depth: 0 });
+      return `${t} ${name}`;
+    });
+    block(`constructor(${sig.join(', ')})`, () => {
+      for (const f of c.fields) {
+        if (chance(0.7)) emit(`self.${f.name} = ${expr(f.type, 2).s};`);
+        vars.push(ownField(f));
+      }
+    });
+    c.cost = cost;
+    const methods = [];
+    for (let i = below(3); i >= 0; i--) {
+      const params = Array.from({ length: below(3) }, type);
+      const m = { name: `m${i}`, params, ret: type() };
+      define(m, params, 1 + below(2), c);
+      methods.push(m);
+    }
+    c.methods = methods;
+    lines.push('end', '');
+    classes.push(c);
+  };
+
   const count = 1 + below(4);
   for (let i = 0; i < count; i++) {
+    if (full && classes.length < 2 && chance(0.35)) defineClass();
     const params = Array.from({ length: below(4) }, type);
     const f = { name: `f${i}`, params, ret: full && chance(0.15) ? 'void' : type() };
     define(f, params, 1 + below(5));

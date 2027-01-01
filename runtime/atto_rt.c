@@ -8,6 +8,7 @@
 #include "atto_rt.h"
 #include "atto_rt_f64.h"
 #include "atto_rt_str.h"
+#include "atto_rt_obj.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -90,17 +91,29 @@ void atto_print_str(const unsigned char *bytes, uint32_t len) {
 #if ATTO_HEAP_BYTES < 8 || ATTO_HEAP_BYTES % 8 != 0 || ATTO_HEAP_BYTES >= 1073741824
 #error "ATTO_HEAP_BYTES must be a multiple of 8, below 1 GiB"
 #endif
-static unsigned char heap[ATTO_HEAP_BYTES];
+/* One slot for every 8 bytes counted. */
+static atto_slot heap[ATTO_HEAP_BYTES / 8];
 static uint32_t heap_used;
 
 void atto_heap_init(uint32_t used) {
     heap_used = used < ATTO_HEAP_BYTES ? (used + 7) & ~UINT32_C(7) : ATTO_HEAP_BYTES;
 }
 
-unsigned char *atto_alloc(uint32_t size) {
-    unsigned char *p = heap + heap_used;
+/* `size` is a multiple of 8. */
+static atto_slot *take(uint32_t size) {
+    atto_slot *p = heap + heap_used / 8;
     if (size > ATTO_HEAP_BYTES - heap_used) atto_panic(ATTO_PANIC_HEAP);
     heap_used += size;
+    return p;
+}
+
+unsigned char *atto_alloc(uint32_t size) {
+    return (unsigned char *)take(size);
+}
+
+atto_slot *atto_object(uint32_t fields) {
+    atto_slot *p = take(fields * 8);
+    memset(p, 0, fields * sizeof *p);
     return p;
 }
 

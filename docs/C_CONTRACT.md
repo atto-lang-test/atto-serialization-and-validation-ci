@@ -4,8 +4,8 @@ attoc-c emits strict C11 with no undefined behaviour for any input it accepts. T
 
 | Rule | Status |
 | --- | --- |
-| Generated code includes only `atto_rt.h`, which includes only `<stdint.h>` and `<stddef.h>`. A program with doubles also includes `atto_rt_f64.h`, which adds `<float.h>`. One with string values also includes `atto_rt_str.h`, which adds `<string.h>` | Implemented; checked by `tests/emit.rs` |
-| Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1, `double` is C `double`, `string` is the struct `atto_str` | Implemented |
+| Generated code includes only `atto_rt.h`, which includes only `<stdint.h>` and `<stddef.h>`. A program with doubles also includes `atto_rt_f64.h`, which adds `<float.h>`. One with string values also includes `atto_rt_str.h`, which adds `<string.h>`. One with class values includes `atto_rt_obj.h`, which includes the string header | Implemented; checked by `tests/emit.rs` |
+| Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1, `double` is C `double`, `string` is the struct `atto_str`, and a class value is a pointer to `atto_slot` | Implemented |
 | Signed `+ - *`, unary `-` and `Integer.div_trunc` only through `atto_add64`, `atto_sub64`, `atto_mul64`, `atto_neg64` and `atto_div64` | Implemented |
 | Every subexpression with an effect gets its own temporary, emitted left to right | Implemented; checked by `tests/corpus/call_order.atto` |
 | `And` and `Or` evaluate the second argument only when the first doesn't decide; `Xor` always evaluates both | Implemented; checked by `tests/corpus/bool_builtins_lazy.atto` |
@@ -13,7 +13,7 @@ attoc-c emits strict C11 with no undefined behaviour for any input it accepts. T
 | Loops lower to `for (;;)` with `break`, and `continue` lowers to `goto` a label before the update | Implemented |
 | Output is a pure function of the source | Implemented; checked by `tests/emit.rs` |
 | `#line` directives pointing at `.atto` source | Not yet: the typed IR carries no source spans |
-| One translation unit per module, with mangled symbols | Partial: one unit per program; functions are `static atto_fn<i>_<name>` |
+| One translation unit per module, with mangled symbols | Partial: one unit per program; functions are `static atto_fn<i>_<name>`, and only those the program can reach are emitted |
 
 ## Checked arithmetic
 
@@ -40,9 +40,16 @@ CI runs the parity corpus in both forms.
 - **Ordering** gives the sign of Java's `String.compareTo`, which compares UTF-16 units. That differs from byte order only when a character above U+FFFF meets one from U+E000 to U+FFFF.
 - **`trim`** drops characters up to U+0020 at both ends, like Java's `String.trim`.
 
+## Objects
+
+An object is an array of `atto_slot`, a union with one member per field type, with one slot per field. Reading a field copies it into a temporary straight away.
+
+- **Memory.** Objects come from the same area as joined strings and are never freed. A slot counts as 8 bytes, as in the guest Wasm, whatever its size in C. So both panic with code 3 at the same allocation. On 64-bit targets a slot takes 16 bytes, so the default area takes 2 MiB of memory.
+- **Struct values** (`type Point = struct`) are not objects. The shared frontend turns each field into a local variable, so they use no memory from the area.
+
 ## Panic and result protocol
 
-Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overflow, 2 is division by zero and 3 is string memory full. Code 6, recursion too deep, is not implemented here. The hosted runtime (`runtime/atto_rt.c`) writes one of these to stderr as its last line:
+Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overflow, 2 is division by zero and 3 is string and object memory full. Code 6, recursion too deep, is not implemented here. The hosted runtime (`runtime/atto_rt.c`) writes one of these to stderr as its last line:
 
 - `RESULT:<main result>`, then exit status 0;
 - `PANIC:<code>`, then exit status 101, with stdout flushed first.

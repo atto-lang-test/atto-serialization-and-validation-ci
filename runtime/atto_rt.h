@@ -4,7 +4,7 @@
  * freestanding headers; I/O and process control live in atto_rt.c.
  *
  * Panic codes match the guest Wasm ABI (atto.browser.guest.v2):
- *   1 = integer overflow, 2 = division by zero, 3 = string memory full.
+ *   1 = integer overflow, 2 = division by zero, 3 = string and object memory full.
  *
  * Checked arithmetic has three forms with identical results:
  *   - ATTO_SOFT_I64 for freestanding targets without wide multiply/divide helpers;

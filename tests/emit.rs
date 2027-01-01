@@ -45,6 +45,19 @@ fn strings_add_one_header_and_count_program_data() {
 }
 
 #[test]
+fn objects_add_one_header_and_only_reachable_functions() {
+    let class = "define class Box as pub let int n = 20; pub mtd unused(): int { return 1; } end\n";
+    let c = atto_c::compile_to_c(&format!("{class}pub fnc main(): int {{ val b = new Box(); return b.n; }}")).unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_obj.h\""]);
+    assert!(c.contains("atto_object(1)") && c.contains("atto_heap_init("), "{c}");
+    assert!(!c.contains("copy_shallow") && !c.contains("unused"), "{c}");
+    // A class that is never used costs nothing.
+    let c = atto_c::compile_to_c(&format!("{class}pub fnc main(): int {{ return 0; }}")).unwrap();
+    assert!(!c.contains("atto_rt_obj.h") && !c.contains("atto_heap_init"), "{c}");
+}
+
+#[test]
 fn a_double_never_becomes_an_int() {
     let err = atto_c::compile_to_c("pub fnc main(): int { val int n = 4 / 2; return n; }").unwrap_err();
     assert_eq!(err.code, "E_TYPE", "{err}");
@@ -53,7 +66,7 @@ fn a_double_never_becomes_an_int() {
 #[test]
 fn unsupported_constructs_fail_closed() {
     for src in [
-        "define class Box as pub let int n = 20; end\npub fnc main(): int { val b = new Box(); return b.n; }",
+        "define enum Color as Red Green end\npub fnc main(): int { val c = Color.Red; return 0; }",
     ] {
         let err = atto_c::compile_to_c(src).expect_err(src);
         assert_eq!(err.code, "E_C_UNSUPPORTED", "{src}: {err}");

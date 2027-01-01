@@ -21,7 +21,7 @@ typedef struct atto_str {
 /* Empties the area, then counts `used` bytes of program data against it, so
  * the limit falls at the same allocation as in the reference. */
 void atto_heap_init(uint32_t used);
-unsigned char *atto_alloc(uint32_t size);
+unsigned char *atto_alloc(uint32_t size); /* size: a multiple of 8 */
 
 static inline int32_t atto_bytes_eq(const unsigned char *a, const unsigned char *b, uint32_t len) {
     return len == 0 || memcmp(a, b, len) == 0;

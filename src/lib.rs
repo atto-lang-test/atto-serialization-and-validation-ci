@@ -1,6 +1,6 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
-//! Scope: closed programs (`int`, `bool`, `double`, `string`, functions, `if`,
+//! Scope: closed programs (`int`, `bool`, `double`, `string`, classes, functions, `if`,
 //! loops, `stdio.print`/`println` of those types and string literals). Every other
 //! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
@@ -13,9 +13,12 @@
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 use atto_compiler::ast::{BinOp, Type};
-use atto_compiler::check::{self, Import, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
+use atto_compiler::check::{Import, PrintPiece, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::lexer::Tok;
-use atto_compiler::{lexer, module_lower, parser, Diagnostic, Pos};
+use atto_compiler::{lexer, module_lower, Diagnostic, Pos};
+
+/// Parse and check one `.atto` source: the program the guest Wasm is made from.
+pub use atto_compiler::check_source;
 use std::fmt::Write;
 
 type R<T> = Result<T, Diagnostic>;
@@ -34,21 +37,6 @@ fn unsupported(what: impl std::fmt::Display) -> Diagnostic {
         "E_C_UNSUPPORTED",
         format!("atto-source.c does not lower {what}"),
     )
-}
-
-/// Parse and check one `.atto` source with the shared frontend.
-pub fn check_source(source: &str) -> R<TProgram> {
-    if source.len() > atto_compiler::SOURCE_CAP {
-        return Err(Diagnostic::new(
-            Pos { line: 1, col: 1 },
-            "E_SOURCE_LIMIT",
-            format!("source exceeds {} UTF-8 bytes", atto_compiler::SOURCE_CAP),
-        ));
-    }
-    let toks = module_lower::lower(lexer::lex(source)?)?;
-    let mut p = parser::Parser::new(toks);
-    let program = p.parse_program()?;
-    check::check(&program)
 }
 
 /// Compile one `.atto` source to a C11 translation unit.
@@ -140,6 +128,7 @@ fn cty(t: Type) -> R<&'static str> {
         Type::Bool => Ok("int32_t"),
         Type::Float => Ok("double"),
         Type::Str => Ok("atto_str"),
+        Type::Class(_) => Ok("atto_slot *"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
     }
@@ -164,6 +153,34 @@ fn c_double(v: f64) -> R<String> {
         exponent => format!("0x1.{fraction:013x}p{}", exponent as i64 - 1023),
     };
     Ok(if sign.is_empty() { hex } else { format!("({sign}{hex})") })
+}
+
+/// Size of a field in the typed IR, whose field offsets are in bytes.
+const FIELD_BYTES: u32 = 8;
+
+/// The C lvalue for the field at `offset`, as a member of the slot union.
+fn field(obj: &str, offset: u32, t: Type) -> R<String> {
+    let member = match t {
+        Type::Int => "i",
+        Type::Bool => "b",
+        Type::Float => "d",
+        Type::Str => "s",
+        Type::Class(_) => "o",
+        other => return Err(unsupported(format!("a field of type {other:?}"))),
+    };
+    if offset % FIELD_BYTES != 0 {
+        return Err(unsupported(format!("a field at byte {offset}")));
+    }
+    Ok(format!("{obj}[{}].{member}", offset / FIELD_BYTES))
+}
+
+fn print_function(t: Type) -> R<&'static str> {
+    match t {
+        Type::Int => Ok("atto_print_i64"),
+        Type::Bool => Ok("atto_print_bool"),
+        Type::Float => Ok("atto_print_f64"),
+        other => Err(unsupported(format!("printing {other:?}"))),
+    }
 }
 
 fn variant_name<T: std::fmt::Debug>(v: &T) -> String {
@@ -194,6 +211,8 @@ struct FnCx<'p> {
     loops: Vec<(usize, bool)>,
     depth: usize,
     uses: Uses,
+    /// Functions this one calls.
+    calls: Vec<u32>,
 }
 
 /// Value types that need their own runtime header.
@@ -201,12 +220,14 @@ struct FnCx<'p> {
 struct Uses {
     doubles: bool,
     strings: bool,
+    objects: bool,
 }
 
 impl Uses {
     fn note(&mut self, t: Type) {
         self.doubles |= t == Type::Float;
         self.strings |= t == Type::Str;
+        self.objects |= matches!(t, Type::Class(_));
     }
 }
 
@@ -360,6 +381,7 @@ impl<'p> FnCx<'p> {
                 for a in args {
                     vals.push(self.atom(a)?);
                 }
+                self.calls.push(*i);
                 let call = format!("{}({})", fn_name(self.p, *i)?, vals.join(", "));
                 if e.ty == Type::Void {
                     self.line(&format!("{call};"));
@@ -371,12 +393,7 @@ impl<'p> FnCx<'p> {
                 }
             }
             TExpr::Print { value, newline } => {
-                let f = match value.ty {
-                    Type::Int => "atto_print_i64",
-                    Type::Bool => "atto_print_bool",
-                    Type::Float => "atto_print_f64",
-                    other => return Err(unsupported(format!("printing {other:?}"))),
-                };
+                let f = print_function(value.ty)?;
                 let v = self.atom(value)?;
                 self.line(&format!("{f}({v});"));
                 if *newline {
@@ -404,6 +421,42 @@ impl<'p> FnCx<'p> {
                 }
                 String::new()
             }
+            TExpr::Alloc(bytes) if matches!(e.ty, Type::Class(_)) && bytes % FIELD_BYTES == 0 => {
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = atto_object({});", bytes / FIELD_BYTES));
+                t
+            }
+            // Read now: a later operand may assign the field.
+            TExpr::FieldGet { obj, offset } => {
+                let o = self.atom(obj)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {};", field(&o, *offset, e.ty)?));
+                t
+            }
+            // `tmp` is a scratch local for the Wasm emitter only.
+            TExpr::PrintObj { obj, pieces, newline, .. } => {
+                let o = self.atom(obj)?;
+                for piece in pieces {
+                    match piece {
+                        PrintPiece::Str(offset, len) => {
+                            self.in_data(*offset, *len)?;
+                            self.line(&format!("atto_print_str(atto_data + {offset}, {len});"));
+                        }
+                        PrintPiece::Field(offset, t) => {
+                            self.uses.note(*t);
+                            let f = field(&o, *offset, *t)?;
+                            self.line(&match t {
+                                Type::Str => format!("atto_print_str({f}.ptr, {f}.len);"),
+                                _ => format!("{}({f});", print_function(*t)?),
+                            });
+                        }
+                    }
+                }
+                if *newline {
+                    self.line("atto_print_newline();");
+                }
+                String::new()
+            }
             other => return Err(unsupported(format!("expression {}", variant_name(other)))),
         })
     }
@@ -417,9 +470,15 @@ impl<'p> FnCx<'p> {
 
     fn stmt(&mut self, s: &TStmt) -> R<()> {
         match s {
-            TStmt::Set(i, v) => {
+            TStmt::Set(i, v) | TStmt::InitializeField(i, v, _) => {
                 let x = self.atom(v)?;
                 self.line(&format!("v{i} = {x};"));
+            }
+            TStmt::FieldSet { obj, offset, ty, value } => {
+                self.uses.note(*ty);
+                let o = self.atom(obj)?;
+                let x = self.atom(value)?;
+                self.line(&format!("{} = {x};", field(&o, *offset, *ty)?));
             }
             TStmt::Expr(e) => {
                 // Operands are side-effect free; effects were emitted already.
@@ -511,8 +570,8 @@ fn signature(p: &TProgram, i: usize) -> R<String> {
     ))
 }
 
-fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String, uses: &mut Uses) -> R<()> {
-    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default() };
+fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<(Uses, Vec<u32>)> {
+    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new() };
     cx.stmts(&f.body)?;
     if f.ret == Type::Void {
         cx.line("return;");
@@ -533,9 +592,7 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String, uses: &mut Uses
     for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
         cx.uses.note(*t);
     }
-    uses.doubles |= cx.uses.doubles;
-    uses.strings |= cx.uses.strings;
-    Ok(())
+    Ok((cx.uses, cx.calls))
 }
 
 fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
@@ -547,7 +604,7 @@ fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
     }
     out.push('\n');
     for (i, f) in bodies() {
-        function(p, i, f, &mut out, &mut Uses::default())?;
+        function(p, i, f, &mut out)?;
     }
     for name in &library.exports {
         let (i, f) = bodies()
@@ -608,10 +665,27 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         return Err(unsupported("a main with parameters or a non-int result"));
     }
 
-    let mut functions = String::new();
-    let mut uses = Uses::default();
+    let mut functions = Vec::new();
     for (i, f) in p.funcs.iter().enumerate() {
-        function(p, i, f, &mut functions, &mut uses)?;
+        let mut body = String::new();
+        let (uses, calls) = function(p, i, f, &mut body)?;
+        functions.push((body, uses, calls));
+    }
+    // Every function is checked above, but a program contains only those it can
+    // reach: the frontend adds copy functions that are often unused, and C
+    // compilers warn about unused static functions.
+    let mut reached = vec![library.is_some(); functions.len()];
+    let mut pending = vec![p.main];
+    while let Some(i) = pending.pop() {
+        if !std::mem::replace(&mut reached[i as usize], true) {
+            pending.extend(&functions[i as usize].2);
+        }
+    }
+    let mut uses = Uses::default();
+    for (_, (_, u, _)) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+        uses.doubles |= u.doubles;
+        uses.strings |= u.strings;
+        uses.objects |= u.objects;
     }
 
     let mut out = String::new();
@@ -627,11 +701,15 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     if uses.strings {
         out.push_str("#include \"atto_rt_str.h\"\n");
     }
+    if uses.objects {
+        out.push_str("#include \"atto_rt_obj.h\"\n");
+    }
     out.push('\n');
     if let Some(l) = library {
-        // Joined strings are never freed, so repeated calls would fill the area.
-        if uses.strings {
-            return Err(unsupported("string values in a library unit"));
+        // Joined strings and objects are never freed, so repeated calls would
+        // fill the area.
+        if uses.strings || uses.objects {
+            return Err(unsupported("string or class values in a library unit"));
         }
         return emit_library(p, l, out);
     }
@@ -647,14 +725,16 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     }
     out.push_str("};\n\n");
 
-    for i in 0..p.funcs.len() {
+    for i in (0..p.funcs.len()).filter(|i| reached[*i]) {
         writeln!(out, "{};", signature(p, i)?).unwrap();
     }
     out.push('\n');
-    out.push_str(&functions);
+    for (_, (body, ..)) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+        out.push_str(body);
+    }
     let entry = fn_name(p, p.main)?;
     out.push_str("int64_t atto_guest_main(void) {\n");
-    if uses.strings {
+    if uses.strings || uses.objects {
         writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
     }
     if main.ret == Type::Void {
