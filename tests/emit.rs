@@ -99,6 +99,14 @@ fn reserved_words_never_name_a_module() {
 }
 
 #[test]
+fn sync_is_not_reserved_and_can_name_a_module() {
+    for name in ["sync", "foo.sync"] {
+        let source = format!("define module {name} {{ pub fnc one(): int {{ return 42; }} }}\npub fnc main(): int {{ return {name}.one(); }}");
+        atto_c::compile_to_c(&source).unwrap_or_else(|err| panic!("{name}: {err}"));
+    }
+}
+
+#[test]
 fn module_rules_come_from_the_shared_frontend() {
     let module = "define module foo.bar { fnc hidden(): int { return 1; } pub fnc one(): int { return 1; } }\n";
     for (main, code) in [
