@@ -2,6 +2,10 @@
 //!
 //! usage: attoc-c [--emit=c | --emit=reference-wasm] <input.atto> [-o <output>]
 //!
+//!        attoc-c --emit=c-library --unit <layer/name> --header <name.atto.h> <input.atto> [-o <output>]
+//!
+//! `--emit=c-library` compiles a unit without `main`. Its public functions get
+//! the C symbols declared in the generated header.
 //! `--emit=reference-wasm` writes the shared frontend's guest Wasm for the same
 //! source; the parity harness runs it as the reference result.
 use std::io::Write;
@@ -11,6 +15,39 @@ use std::process::ExitCode;
 mod native_session;
 
 mod machine_v1;
+
+fn library(args: &[String]) -> ExitCode {
+    let (unit, header, input, output) = match args {
+        [u, unit, h, header, input] if u == "--unit" && h == "--header" => (unit, header, input, None),
+        [u, unit, h, header, input, o, output] if u == "--unit" && h == "--header" && o == "-o" => {
+            (unit, header, input, Some(output))
+        }
+        _ => {
+            eprintln!("usage: attoc-c --emit=c-library --unit <layer/name> --header <name.atto.h> <input.atto> [-o <output>]");
+            return ExitCode::from(2);
+        }
+    };
+    let Ok(source) = std::fs::read_to_string(input) else {
+        eprintln!("{input}: cannot read valid UTF-8 source");
+        return ExitCode::from(2);
+    };
+    let c = match atto_c::compile_library(&source, unit, header) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{input}:{e}");
+            return ExitCode::from(1);
+        }
+    };
+    let written = match output {
+        Some(path) => std::fs::write(path, c),
+        None => std::io::stdout().write_all(c.as_bytes()),
+    };
+    if written.is_err() {
+        eprintln!("cannot write output");
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,6 +65,9 @@ fn main() -> ExitCode {
         }
         eprintln!("E_NATIVE_DENIED_OR_INVALID");
         return ExitCode::FAILURE;
+    }
+    if args.first().map(String::as_str) == Some("--emit=c-library") {
+        return library(&args[1..]);
     }
     let mut wasm = false;
     if let Some(first) = args.first() {
@@ -55,6 +95,7 @@ fn main() -> ExitCode {
         [input, flag, output] if flag == "-o" => (input.as_str(), Some(output.as_str())),
         _ => {
             eprintln!("usage: attoc-c [--emit=c | --emit=reference-wasm] <input.atto> [-o <output>]");
+            eprintln!("       attoc-c --emit=c-library --unit <layer/name> --header <name.atto.h> <input.atto> [-o <output>]");
             return ExitCode::from(2);
         }
     };

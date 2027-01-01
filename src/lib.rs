@@ -14,6 +14,7 @@
 
 use atto_compiler::ast::{BinOp, Type};
 use atto_compiler::check::{self, Import, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
+use atto_compiler::lexer::Tok;
 use atto_compiler::{lexer, parser, Diagnostic, Pos};
 use std::fmt::Write;
 
@@ -50,6 +51,71 @@ pub fn check_source(source: &str) -> R<TProgram> {
 /// Compile one `.atto` source to a C11 translation unit.
 pub fn compile_to_c(source: &str) -> R<String> {
     emit(&check_source(source)?)
+}
+
+/// The exports of a library unit and the generated header that declares them.
+struct Library<'a> {
+    unit: &'a str,
+    header: &'a str,
+    exports: Vec<String>,
+}
+
+/// Names of the unit's `pub fnc` declarations. The checked program does not
+/// keep visibility, so it is read from the tokens. Other public declarations
+/// are refused instead of being left out.
+fn public_functions(source: &str) -> R<Vec<String>> {
+    let toks = lexer::lex(source)?;
+    let mut depth = 0usize;
+    let mut names: Vec<String> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match &t.tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => depth = depth.saturating_sub(1),
+            Tok::Ident(w) if depth == 0 && matches!(w.as_str(), "pub" | "export") => {
+                let next = |n: usize| toks.get(i + n).map(|t| &t.tok);
+                match (w.as_str(), next(1), next(2)) {
+                    ("pub", Some(Tok::Ident(f)), Some(Tok::Ident(name))) if f == "fnc" => {
+                        if names.contains(name) {
+                            return Err(unsupported(format!("overloads of the library export {name}")));
+                        }
+                        names.push(name.clone());
+                    }
+                    _ => return Err(unsupported("a library export other than 'pub fnc'")),
+                }
+            }
+            _ => {}
+        }
+    }
+    if names.is_empty() {
+        return Err(unsupported("a library unit without public functions"));
+    }
+    Ok(names)
+}
+
+/// Compile one unit without `main` to a C11 library. Every public function gets
+/// the external symbol `atto_<unit>_<name>`, with `/` in the unit written as `_`.
+///
+/// `header` is the `.atto.h` that `attoc --emit-header=c` wrote for the same
+/// unit. The output includes it, so a C compiler rejects any signature on which
+/// the two compilers disagree.
+pub fn compile_library(source: &str, unit: &str, header: &str) -> R<String> {
+    let segment = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_lowercase())
+            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+    if !unit.split('/').all(segment) {
+        return Err(unsupported("a unit name that is not like core/cmp"));
+    }
+    if !header.ends_with(".atto.h") || !header.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) {
+        return Err(unsupported("a library header name that is not a plain .atto.h path"));
+    }
+    let exports = public_functions(source)?;
+    if exports.iter().any(|n| n == "main") {
+        return Err(unsupported("main in a library unit"));
+    }
+    // The shared checker wants an entry point. This one is never emitted.
+    let entry = check_source(&format!("{source}\npub fnc main(): int {{ return 0; }}\n"))?;
+    emit_unit(&entry, Some(&Library { unit, header, exports }))
 }
 
 /// Reference guest Wasm from the same frontend, used by the parity harness.
@@ -461,8 +527,54 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String, uses: &mut Uses
     Ok(())
 }
 
+fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
+    out.truncate(out.len() - 1);
+    writeln!(out, "#include <stdbool.h>\n#include \"{}\"\n", library.header).unwrap();
+    let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| *i != p.main as usize);
+    for (i, _) in bodies() {
+        writeln!(out, "{};", signature(p, i)?).unwrap();
+    }
+    out.push('\n');
+    for (i, f) in bodies() {
+        function(p, i, f, &mut out, &mut Uses::default())?;
+    }
+    for name in &library.exports {
+        let (i, f) = bodies()
+            .find(|(_, f)| f.name == *name)
+            .ok_or_else(|| unsupported(format!("the library export {name}")))?;
+        // Inside the unit a bool is an int32_t holding 0 or 1. C `bool` makes
+        // every caller's value 0 or 1 before it gets here.
+        let external = |t: Type| match t {
+            Type::Int => Ok("int64_t"),
+            Type::Bool => Ok("bool"),
+            other => Err(unsupported(format!("{other:?} in the signature of the library export {name}"))),
+        };
+        let params = f.params.iter().enumerate()
+            .map(|(j, t)| Ok(format!("{} v{j}", external(*t)?)))
+            .collect::<R<Vec<_>>>()?;
+        let args: Vec<String> = (0..params.len()).map(|j| format!("v{j}")).collect();
+        writeln!(
+            out,
+            "{} atto_{}_{}({}) {{\n    return {}({}){};\n}}\n",
+            external(f.ret)?,
+            library.unit.replace('/', "_"),
+            c_ident(name),
+            if params.is_empty() { "void".into() } else { params.join(", ") },
+            fn_name(p, i as u32)?,
+            args.join(", "),
+            if f.ret == Type::Bool { " != 0" } else { "" }
+        )
+        .unwrap();
+    }
+    Ok(out)
+}
+
 /// Emit one C11 translation unit for a checked program.
 pub fn emit(p: &TProgram) -> R<String> {
+    emit_unit(p, None)
+}
+
+fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     if !p.actors.is_empty() || !p.globals.is_empty() {
         return Err(unsupported("actors"));
     }
@@ -476,6 +588,9 @@ pub fn emit(p: &TProgram) -> R<String> {
         !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
     }) {
         return Err(unsupported(format!("the host import {}", bad.name())));
+    }
+    if library.is_some() && !p.imports.is_empty() {
+        return Err(unsupported("output from a library unit"));
     }
     let main = p.funcs.get(p.main as usize).ok_or_else(|| unsupported("a program without main"))?;
     if !main.params.is_empty() || !matches!(main.ret, Type::Int | Type::Void) {
@@ -502,6 +617,13 @@ pub fn emit(p: &TProgram) -> R<String> {
         out.push_str("#include \"atto_rt_str.h\"\n");
     }
     out.push('\n');
+    if let Some(l) = library {
+        // Joined strings are never freed, so repeated calls would fill the area.
+        if uses.strings {
+            return Err(unsupported("string values in a library unit"));
+        }
+        return emit_library(p, l, out);
+    }
     // At least one byte so the array is valid C even without literals.
     let data: Vec<String> = if p.data.is_empty() {
         vec!["0".into()]

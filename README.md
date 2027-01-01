@@ -20,6 +20,7 @@ AttoLang backend that lowers checked typed IR to portable C11, built by gcc, cla
 
 - **Lowered:** `int` (checked signed 64-bit), `bool`, `string` and `double` (IEEE binary64; the shared frontend only accepts the name `float` so far); functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; `/`, which always gives a double; string `+`, comparisons, `trim`, `starts_with`, `ends_with` and `contains_literal`; `Integer.div_trunc` by divisors the checker proves safe; `stdio.print`/`println` of all four types.
 - **Rejected with `E_C_UNSUPPORTED`:** classes and heap objects, enums and ADTs, actors, generators, throw/trap, and every other import.
+- **Library units:** `--emit=c-library` compiles a file without `main` whose public functions use only `int` and `bool`. Units with string values are rejected for now, because joined strings are never freed. See [Linking a unit from C](#linking-a-unit-from-c).
 - **Known gap:** the guest Wasm stops recursion deeper than 1,024 calls with panic code 6. The C output does not check depth, so it keeps going until the native stack runs out.
 - **Not yet:** `#line` mapping (the typed IR has no spans), the actor runtime, CompCert and embedded targets.
 
@@ -63,6 +64,19 @@ Manual compile:
 target/debug/attoc-c program.atto -o program.c
 cc -std=c11 -O2 -I runtime program.c runtime/atto_rt.c -o program
 ```
+
+### Linking a unit from C
+
+The header comes from `attoc` in [atto-source.rs](https://github.com/atto-lang/atto-source.rs), and this compiler supplies the code behind it:
+
+```bash
+attoc --emit-header=c --unit core/scale tests/library/scale.atto > scale.atto.h
+target/debug/attoc-c --emit=c-library --unit core/scale --header scale.atto.h tests/library/scale.atto -o scale.c
+cc -std=c11 -Wmissing-prototypes -Werror -DATTO_RT_NO_MAIN -I runtime -I . \
+  tests/library/client.c scale.c runtime/atto_rt.c -o client
+```
+
+The generated C includes the header, so a C compiler rejects any signature the two compilers disagree on. The pinned frontend does not accept `define module` yet, so only file-scope units compile here. Rules are in [docs/C_CONTRACT.md](docs/C_CONTRACT.md#library-units).
 
 ## Optional Linux native sessions
 
