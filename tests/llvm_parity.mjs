@@ -65,6 +65,7 @@ console.log(`# cc: ${cc} (${must(cc, ['--version']).stdout.split('\n')[0]})`);
 // Programs that reach a limit the two backends set differently.
 const DIFFERENT_LIMITS = {
   panic_option_memory: 'it allows 65,535 Option values and then exits with 1, without a panic',
+  panic_recursion: 'it has no recursion limit',
   panic_string_memory: 'its string memory is larger than 1 MiB',
 };
 const TRAPS = new Set(['SIGILL', 'SIGTRAP']);

@@ -119,7 +119,7 @@ async function check(source, id) {
       r = await run(f(`.exe${i}`), [], limit);
       if (r.timedOut) return { kind: `C (${name}) did not finish`, detail: `stopped after ${limit} ms` };
       const last = r.stderr.trim().split('\n').pop();
-      const expectedExit = last.startsWith('RESULT:') ? 0 : last.startsWith('PANIC:') ? 101 : null;
+      const expectedExit = last.startsWith('RESULT:') ? 0 : last.startsWith('PANIC:') ? 101 : last === 'UNCAUGHT' ? 103 : null;
       const status = r.status === expectedExit && r.signal === null ? last : `status=${r.status} signal=${r.signal} ${r.stderr.trim()}`;
       if (r.stdout !== want.stdout || status !== want.status) {
         return { kind: `C (${name}) differs from Wasm`, detail: describe({ stdout: r.stdout, status }, want) };

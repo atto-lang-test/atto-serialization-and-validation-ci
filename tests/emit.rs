@@ -68,6 +68,30 @@ fn plain_enums_need_no_header_and_options_take_memory_first() {
 }
 
 #[test]
+fn only_functions_that_recurse_or_throw_pay_for_it() {
+    let c = atto_c::compile_to_c(
+        "fnc plain(int n): int { return n; }\n\
+         fnc down(int n): int { if n == 0 { return plain(0); } return down(n - 1); }\n\
+         fnc risky(int n): int { if n > 1 { throw Error(\"no\"); } return n; }\n\
+         pub fnc main(): int { let Option<int> o = trap risky(2); return down(3); }",
+    )
+    .unwrap();
+    let signature = |name: &str| c.lines().find(|l| l.contains(&format!("_{name}(")) && l.ends_with(';')).unwrap().to_string();
+    assert!(signature("plain").ends_with("_plain(int64_t v0);"), "{c}");
+    assert!(signature("down").ends_with("_down(uint32_t depth, int64_t v0);"), "{c}");
+    assert!(signature("risky").ends_with("_risky(atto_error *err, int64_t v0);"), "{c}");
+    // main traps the only error, so nothing can leave it.
+    assert!(signature("main").ends_with("_main(uint32_t depth);") && !c.contains("atto_uncaught"), "{c}");
+}
+
+#[test]
+fn a_recursive_library_export_keeps_its_signature() {
+    let unit = "pub fnc sum(int n): int { if n == 0 { return 0; } return n + sum(n - 1); }";
+    let c = atto_c::compile_library(unit, "core/sum", "sum.atto.h").unwrap();
+    assert!(c.contains("int64_t atto_core_sum_sum(int64_t v0) {\n    return atto_fn0_sum(0, v0);"), "{c}");
+}
+
+#[test]
 fn a_double_never_becomes_an_int() {
     let err = atto_c::compile_to_c("pub fnc main(): int { val int n = 4 / 2; return n; }").unwrap_err();
     assert_eq!(err.code, "E_TYPE", "{err}");
@@ -76,7 +100,7 @@ fn a_double_never_becomes_an_int() {
 #[test]
 fn unsupported_constructs_fail_closed() {
     for src in [
-        "fnc f(): int { throw Error(\"no\"); }\npub fnc main(): int { val r = trap f(); return 0; }",
+        "define actor A as\n receive(ActorMail<int> mail): void { return; }\nend\npub fnc main(): int { val a = spawn A(); return 0; }",
     ] {
         let err = atto_c::compile_to_c(src).expect_err(src);
         assert_eq!(err.code, "E_C_UNSUPPORTED", "{src}: {err}");

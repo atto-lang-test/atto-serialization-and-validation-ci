@@ -48,11 +48,26 @@ An object is an array of `atto_slot`, a union with one member per field type, wi
 - **`Option` and `Result`** values are objects of two slots that never change: the variant's tag, then its payload. The memory is taken before the payload is evaluated, as in the guest Wasm, so both panic at the same point.
 - **Struct values** (`type Point = struct`) are not objects. The shared frontend turns each field into a local variable, so they use no memory from the area.
 
+## Recursion
+
+Only calls that can lead back to their caller count. A program may have 1,024 of them live at once, in any mix of functions, and the next one panics with code 6, exactly as in the guest Wasm.
+
+- **How it counts.** A function that can recurse, or that calls one that can, takes the current depth as its first argument. Other functions are unchanged. There is no global counter, so library units stay safe to call from several threads.
+- **Native stack.** The limit counts calls, not bytes. Each level needs room for its C frame: 8 MiB of stack gives 8 KiB per level. A build with a smaller stack can still run out first.
+
+## Errors
+
+`throw Error(message)` leaves every function up to the nearest `trap`, which gives `Some(value)`, or `None` if its operand threw. A panic is never trapped.
+
+- **How it unwinds.** A function that a thrown Error can leave takes an `atto_error *`. `throw` fills it and returns, and each caller checks it right after the call. There is no `setjmp`, and functions that can't throw are unchanged.
+- **Not trapped by `main`.** See the result protocol below.
+
 ## Panic and result protocol
 
-Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overflow, 2 is division by zero and 3 is string and object memory full. Code 6, recursion too deep, is not implemented here. The hosted runtime (`runtime/atto_rt.c`) writes one of these to stderr as its last line:
+Panic codes match the guest Wasm ABI `atto.browser.guest.v2`: 1 is integer overflow, 2 is division by zero, 3 is string and object memory full, and 6 is recursion too deep. The hosted runtime (`runtime/atto_rt.c`) writes one of these to stderr as its last line:
 
 - `RESULT:<main result>`, then exit status 0;
+- `UNCAUGHT`, after a line `Error: <message>`, for an Error that `main` doesn't trap, then exit status 103, with stdout flushed first;
 - `PANIC:<code>`, then exit status 101, with stdout flushed first.
 
 `tests/parity.mjs` compares stdout and that status line with the reference guest Wasm, compiled from the same source by the same frontend.

@@ -1,7 +1,7 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
 //! Scope: closed programs (`int`, `bool`, `double`, `string`, classes, enums,
-//! `Option` and `Result`, functions, `if`, `match`, loops, `stdio.print`/`println` of those types and string literals). Every other
+//! `Option` and `Result`, functions, `if`, `match`, loops, `throw`, `trap`, `stdio.print`/`println` of those types and string literals). Every other
 //! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
 //! Emitted-C contract (see `docs/C_CONTRACT.md`):
@@ -208,6 +208,78 @@ fn c_ident(name: &str) -> String {
     if s.is_empty() { "anon".into() } else { s }
 }
 
+/// Facts about the whole program that change how calls are emitted.
+#[derive(Default)]
+struct Graph {
+    /// reach[u][v]: a call in u can lead to v.
+    reach: Vec<Vec<bool>>,
+    /// Functions that count live recursive calls, or call one that does.
+    counts: Vec<bool>,
+    /// Functions a thrown Error can leave.
+    throws: Vec<bool>,
+}
+
+impl Graph {
+    fn new(bodies: &[Emitted]) -> Graph {
+        let n = bodies.len();
+        let called = |f: &Emitted| -> Vec<usize> { f.calls.iter().map(|c| c.to as usize).collect() };
+        let reach: Vec<Vec<bool>> = bodies
+            .iter()
+            .map(|f| {
+                let mut seen = vec![false; n];
+                let mut work = called(f);
+                while let Some(v) = work.pop() {
+                    if !std::mem::replace(&mut seen[v], true) {
+                        work.extend(called(&bodies[v]));
+                    }
+                }
+                seen
+            })
+            .collect();
+        let cyclic: Vec<bool> = (0..n).map(|u| reach[u][u]).collect();
+        let counts = (0..n).map(|u| (0..n).any(|v| reach[u][v] && cyclic[v])).collect();
+        let mut throws: Vec<bool> = bodies.iter().map(|f| f.throws).collect();
+        loop {
+            let more: Vec<usize> = (0..n)
+                .filter(|&u| !throws[u] && bodies[u].calls.iter().any(|c| !c.trapped && throws[c.to as usize]))
+                .collect();
+            if more.is_empty() {
+                return Graph { reach, counts, throws };
+            }
+            more.into_iter().for_each(|u| throws[u] = true);
+        }
+    }
+
+    /// Like the guest Wasm, count only calls that can lead back to the caller.
+    fn recursive(&self, from: usize, to: u32) -> bool {
+        self.reach.get(to as usize).is_some_and(|r| r[from])
+    }
+
+    fn counts(&self, i: u32) -> bool {
+        self.counts.get(i as usize) == Some(&true)
+    }
+
+    fn throws(&self, i: u32) -> bool {
+        self.throws.get(i as usize) == Some(&true)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CallTo {
+    to: u32,
+    /// Inside a `trap`, which stops a thrown Error.
+    trapped: bool,
+}
+
+/// One emitted function.
+struct Emitted {
+    text: String,
+    uses: Uses,
+    calls: Vec<CallTo>,
+    /// Holds a `throw` of its own.
+    throws: bool,
+}
+
 fn fn_name(p: &TProgram, i: u32) -> R<String> {
     let f = p.funcs.get(i as usize).ok_or_else(|| unsupported("a call to an unknown function"))?;
     Ok(format!("atto_fn{i}_{}", c_ident(&f.name)))
@@ -215,6 +287,9 @@ fn fn_name(p: &TProgram, i: u32) -> R<String> {
 
 struct FnCx<'p> {
     p: &'p TProgram,
+    graph: &'p Graph,
+    /// Index of this function.
+    i: usize,
     body: String,
     temps: Vec<&'static str>,
     labels: usize,
@@ -222,8 +297,12 @@ struct FnCx<'p> {
     loops: Vec<(usize, bool)>,
     depth: usize,
     uses: Uses,
-    /// Functions this one calls.
-    calls: Vec<u32>,
+    calls: Vec<CallTo>,
+    throws: bool,
+    /// Open `trap`s: (label id, whether a throw jumps to it).
+    traps: Vec<(usize, bool)>,
+    /// Needs an error record of its own, for a `trap`.
+    catches: bool,
 }
 
 /// Value types that need their own runtime header.
@@ -268,6 +347,28 @@ impl<'p> FnCx<'p> {
     fn close(&mut self, tail: &str) {
         self.depth -= 1;
         self.line(&format!("}}{tail}"));
+    }
+
+    /// Leave for the enclosing `trap`, or this function, if `err` is set.
+    fn thrown(&mut self) -> R<()> {
+        let leave = match self.traps.last_mut() {
+            Some(trap) => {
+                trap.1 = true;
+                format!("goto atto_trap_{};", trap.0)
+            }
+            None => self.return_nothing()?,
+        };
+        self.line(&format!("if (err->thrown) {leave}"));
+        Ok(())
+    }
+
+    /// The caller does not look at the result of a function that threw.
+    fn return_nothing(&self) -> R<String> {
+        Ok(match cty(self.p.funcs[self.i].ret)? {
+            "void" => "return;".into(),
+            "atto_str" => "return (atto_str){NULL, 0};".into(),
+            _ => "return 0;".into(),
+        })
     }
 
     fn in_data(&self, offset: u32, len: u32) -> R<()> {
@@ -388,20 +489,36 @@ impl<'p> FnCx<'p> {
                 t
             }
             TExpr::Call(i, args) => {
-                let mut vals = Vec::with_capacity(args.len());
+                let mut vals = Vec::with_capacity(args.len() + 2);
+                let recursive = self.graph.recursive(self.i, *i);
+                let throws = self.graph.throws(*i);
+                if self.graph.counts(*i) {
+                    vals.push(if recursive { "depth + 1" } else { "depth" }.to_string());
+                }
+                if throws {
+                    vals.push("err".into());
+                    self.catches |= !self.traps.is_empty();
+                }
                 for a in args {
                     vals.push(self.atom(a)?);
                 }
-                self.calls.push(*i);
+                self.calls.push(CallTo { to: *i, trapped: !self.traps.is_empty() });
+                if recursive {
+                    self.line("if (depth >= ATTO_MAX_CALL_DEPTH) atto_panic(ATTO_PANIC_STACK);");
+                }
                 let call = format!("{}({})", fn_name(self.p, *i)?, vals.join(", "));
-                if e.ty == Type::Void {
+                let result = if e.ty == Type::Void {
                     self.line(&format!("{call};"));
                     String::new()
                 } else {
                     let t = self.temp(e.ty)?;
                     self.line(&format!("{t} = {call};"));
                     t
+                };
+                if throws {
+                    self.thrown()?;
                 }
+                result
             }
             TExpr::Print { value, newline } => {
                 let f = print_function(value.ty)?;
@@ -454,6 +571,31 @@ impl<'p> FnCx<'p> {
                 if let Some(payload) = payload {
                     let x = self.atom(payload)?;
                     self.line(&format!("{} = {x};", field(&t, PAYLOAD, payload.ty)?));
+                }
+                t
+            }
+            // Some(value), or None when evaluating it threw. A panic is not
+            // caught. The `_tmp`s are scratch locals for the Wasm emitter only.
+            TExpr::Trap { value, .. } if tagged(e.ty) => {
+                let id = self.labels;
+                self.labels += 1;
+                self.traps.push((id, false));
+                let x = self.atom(value)?;
+                let caught = self.traps.pop().is_some_and(|trap| trap.1);
+                let t = self.temp(e.ty)?;
+                let tag = field(&t, TAG, Type::Bool)?;
+                let payload = format!("{} = {x};", field(&t, PAYLOAD, value.ty)?);
+                if caught {
+                    self.line(&format!("atto_trap_{id}: ;"));
+                }
+                self.line(&format!("{t} = atto_object(2);"));
+                if caught {
+                    self.line(&format!("{tag} = !err->thrown;"));
+                    self.line(&format!("if (!err->thrown) {payload}"));
+                    self.line("err->thrown = 0;");
+                } else {
+                    self.line(&format!("{tag} = 1;"));
+                    self.line(&payload);
                 }
                 t
             }
@@ -529,6 +671,14 @@ impl<'p> FnCx<'p> {
                 // Operands are side-effect free; effects were emitted already.
                 self.atom(e)?;
             }
+            TStmt::Throw(message) => {
+                self.throws = true;
+                let m = self.atom(message)?;
+                self.line(&format!("err->message = {m};"));
+                self.line("err->thrown = 1;");
+                let leave = self.return_nothing()?;
+                self.line(&leave);
+            }
             TStmt::Return(Some(e)) => {
                 let x = self.atom(e)?;
                 self.line(&format!("return {x};"));
@@ -599,14 +749,18 @@ impl<'p> FnCx<'p> {
     }
 }
 
-fn signature(p: &TProgram, i: usize) -> R<String> {
+fn signature(p: &TProgram, graph: &Graph, i: usize) -> R<String> {
     let f = &p.funcs[i];
-    let params = f
-        .params
-        .iter()
-        .enumerate()
-        .map(|(j, t)| Ok(format!("{} v{j}", cty(*t)?)))
-        .collect::<R<Vec<_>>>()?;
+    let mut params = Vec::new();
+    if graph.counts(i as u32) {
+        params.push("uint32_t depth".to_string());
+    }
+    if graph.throws(i as u32) {
+        params.push("atto_error *err".to_string());
+    }
+    for (j, t) in f.params.iter().enumerate() {
+        params.push(format!("{} v{j}", cty(*t)?));
+    }
     Ok(format!(
         "static {} {}({})",
         cty(f.ret)?,
@@ -615,8 +769,9 @@ fn signature(p: &TProgram, i: usize) -> R<String> {
     ))
 }
 
-fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<(Uses, Vec<u32>)> {
-    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new() };
+fn function(p: &TProgram, graph: &Graph, i: usize, f: &TFunc) -> R<Emitted> {
+    let mut out = String::new();
+    let mut cx = FnCx { p, graph, i, throws: false, traps: Vec::new(), catches: false, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default(), calls: Vec::new() };
     cx.stmts(&f.body)?;
     if f.ret == Type::Void {
         cx.line("return;");
@@ -624,7 +779,10 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<(Uses, Vec
         // The checker proves every path returns; reaching here is a bug.
         cx.line("atto_unreachable();");
     }
-    writeln!(out, "{} {{", signature(p, i)?).unwrap();
+    writeln!(out, "{} {{", signature(p, graph, i)?).unwrap();
+    if cx.catches && !graph.throws(i as u32) {
+        out.push_str("    atto_error error = {{NULL, 0}, 0};\n    atto_error *err = &error;\n");
+    }
     for (j, t) in f.locals.iter().enumerate() {
         let c = cty(*t)?;
         writeln!(out, "    {c} v{} = {};", j + f.params.len(), zero(c)).unwrap();
@@ -637,19 +795,19 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<(Uses, Vec
     for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
         cx.uses.note(*t);
     }
-    Ok((cx.uses, cx.calls))
+    Ok(Emitted { text: out, uses: cx.uses, calls: cx.calls, throws: cx.throws })
 }
 
-fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
+fn emit_library(p: &TProgram, graph: &Graph, functions: &[Emitted], library: &Library, mut out: String) -> R<String> {
     out.truncate(out.len() - 1);
     writeln!(out, "#include <stdbool.h>\n#include \"{}\"\n", library.header).unwrap();
     let bodies = || p.funcs.iter().enumerate().filter(|(i, _)| *i != p.main as usize);
     for (i, _) in bodies() {
-        writeln!(out, "{};", signature(p, i)?).unwrap();
+        writeln!(out, "{};", signature(p, graph, i)?).unwrap();
     }
     out.push('\n');
-    for (i, f) in bodies() {
-        function(p, i, f, &mut out)?;
+    for (i, _) in bodies() {
+        out.push_str(&functions[i].text);
     }
     for name in &library.exports {
         let (i, f) = bodies()
@@ -665,7 +823,8 @@ fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
         let params = f.params.iter().enumerate()
             .map(|(j, t)| Ok(format!("{} v{j}", external(*t)?)))
             .collect::<R<Vec<_>>>()?;
-        let args: Vec<String> = (0..params.len()).map(|j| format!("v{j}")).collect();
+        let depth = graph.counts(i as u32).then(|| "0".to_string());
+        let args: Vec<String> = depth.into_iter().chain((0..params.len()).map(|j| format!("v{j}"))).collect();
         writeln!(
             out,
             "{} atto_{}_{}({}) {{\n    return {}({}){};\n}}\n",
@@ -694,9 +853,6 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     if !p.generators.is_empty() {
         return Err(unsupported("generators"));
     }
-    if p.guest_eh {
-        return Err(unsupported("throw or trap expressions"));
-    }
     if let Some(bad) = p.imports.iter().find(|i| {
         !matches!(i, Import::PrintI64 | Import::PrintF64 | Import::PrintBool | Import::PrintStr | Import::PrintNewline)
     }) {
@@ -710,12 +866,13 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         return Err(unsupported("a main with parameters or a non-int result"));
     }
 
-    let mut functions = Vec::new();
-    for (i, f) in p.funcs.iter().enumerate() {
-        let mut body = String::new();
-        let (uses, calls) = function(p, i, f, &mut body)?;
-        functions.push((body, uses, calls));
-    }
+    // How a call is emitted depends on the whole call graph, so go over every
+    // function once to find the calls and once more to emit them.
+    let all = |graph: &Graph| -> R<Vec<Emitted>> {
+        p.funcs.iter().enumerate().map(|(i, f)| function(p, graph, i, f)).collect()
+    };
+    let graph = Graph::new(&all(&Graph::default())?);
+    let functions = all(&graph)?;
     // Every function is checked above, but a program contains only those it can
     // reach: the frontend adds copy functions that are often unused, and C
     // compilers warn about unused static functions.
@@ -723,11 +880,11 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     let mut pending = vec![p.main];
     while let Some(i) = pending.pop() {
         if !std::mem::replace(&mut reached[i as usize], true) {
-            pending.extend(&functions[i as usize].2);
+            pending.extend(functions[i as usize].calls.iter().map(|c| c.to));
         }
     }
     let mut uses = Uses::default();
-    for (_, (_, u, _)) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+    for (_, Emitted { uses: u, .. }) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
         uses.doubles |= u.doubles;
         uses.strings |= u.strings;
         uses.objects |= u.objects;
@@ -756,7 +913,7 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
         if uses.strings || uses.objects {
             return Err(unsupported("string or class values in a library unit"));
         }
-        return emit_library(p, l, out);
+        return emit_library(p, &graph, &functions, l, out);
     }
     // At least one byte so the array is valid C even without literals.
     let data: Vec<String> = if p.data.is_empty() {
@@ -771,21 +928,31 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     out.push_str("};\n\n");
 
     for i in (0..p.funcs.len()).filter(|i| reached[*i]) {
-        writeln!(out, "{};", signature(p, i)?).unwrap();
+        writeln!(out, "{};", signature(p, &graph, i)?).unwrap();
     }
     out.push('\n');
-    for (_, (body, ..)) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
-        out.push_str(body);
+    for (_, f) in functions.iter().enumerate().filter(|(i, _)| reached[*i]) {
+        out.push_str(&f.text);
     }
     let entry = fn_name(p, p.main)?;
     out.push_str("int64_t atto_guest_main(void) {\n");
     if uses.strings || uses.objects {
         writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
     }
-    if main.ret == Type::Void {
-        writeln!(out, "    {entry}();\n    return 0;\n}}").unwrap();
-    } else {
-        writeln!(out, "    return {entry}();\n}}").unwrap();
+    let throws = graph.throws(p.main);
+    let mut args = Vec::new();
+    if graph.counts(p.main) {
+        args.push("0");
     }
+    if throws {
+        args.push("&error");
+        out.push_str("    atto_error error = {{NULL, 0}, 0};\n");
+    }
+    let (set, result) = if main.ret == Type::Void { ("", "0") } else { ("int64_t result = ", "result") };
+    writeln!(out, "    {set}{entry}({});", args.join(", ")).unwrap();
+    if throws {
+        out.push_str("    if (error.thrown) atto_uncaught(error.message);\n");
+    }
+    writeln!(out, "    return {result};\n}}").unwrap();
     Ok(out)
 }
