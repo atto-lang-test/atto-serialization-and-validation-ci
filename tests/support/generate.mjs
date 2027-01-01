@@ -11,7 +11,8 @@
 //           `let mut`, void functions, shadowing or `,`/`|` conditions. A
 //           `loop` comes first in its function, after its variables, and
 //           holds only int writes without division and branches. A `for`
-//           holds no `break` or `continue`.
+//           holds no `break` or `continue`. A conditional value calls no
+//           function: LLVM refuses calls it can't prove free of writes.
 
 const MAX = 9223372036854775807n;
 const EDGES = [MAX, -MAX - 1n, MAX - 1n, -MAX, 4611686018427387904n, 3037000500n, -3037000499n, 4294967296n, 2147483648n, -2147483648n];
@@ -35,6 +36,7 @@ export function generate(seed, dialect) {
   const funcs = []; // {name, params: [type], ret, cost}
   let indent, vars, names, cost, mult, loopDepth, fn;
   let pure = false; // inside a `common` `loop`
+  let arms = 0; // conditional values around this expression
   const emit = (s) => lines.push('    '.repeat(indent) + s);
   const fresh = (p) => `${p}${names++}`;
   const visible = (type, writable) => {
@@ -66,10 +68,13 @@ export function generate(seed, dialect) {
       return { s: `${at(expr('int', 0), 6)} ${pick(['<', '>=', '!='])} ${at(expr('int', 0), 6)}`, p: 5 };
     }
     const k = below(100);
-    const fs = pure ? [] : callable(type);
+    const fs = pure || (!full && arms > 0) ? [] : callable(type);
     if (k < 14 && fs.length) return call(pick(fs), d);
     if (k < 22) {
-      return { s: `${at(expr('bool', d - 1), 1)} ? ${at(expr(type, d - 1), 1)} : ${at(expr(type, d - 1), 1)}`, p: 0 };
+      arms++;
+      const e = { s: `${at(expr('bool', d - 1), 1)} ? ${at(expr(type, d - 1), 1)} : ${at(expr(type, d - 1), 1)}`, p: 0 };
+      arms--;
+      return e;
     }
     if (type === 'int') {
       if (k < 34) return expr('int', 0);
