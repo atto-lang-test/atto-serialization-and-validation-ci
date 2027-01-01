@@ -198,8 +198,9 @@ export function generate(seed, dialect) {
   const declareObject = () => {
     const c = pick(classes);
     const same = visible('object').filter((v) => v.class === c);
-    const writable = chance(0.6);
-    // The frontend does not admit object copies inside a method.
+    // Inside a method the frontend admits neither writes to a local object's
+    // fields nor object copies.
+    const writable = !inMethod && chance(0.6);
     const value = same.length && !inMethod && chance(0.4) ? `copy! ${pick(same).name}` : create(c, 2);
     const name = fresh('o');
     emit(`let ${writable ? 'mut ' : ''}${c.name} ${name} = ${value};`);
