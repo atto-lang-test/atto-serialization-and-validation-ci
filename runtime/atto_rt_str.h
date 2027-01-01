@@ -18,6 +18,15 @@ typedef struct atto_str {
     uint32_t len;             /* bytes */
 } atto_str;
 
+/* Where a thrown Error is kept while the functions it leaves return. Each
+ * function that can throw takes a pointer to one, and its callers check it. */
+typedef struct atto_error {
+    atto_str message;
+    int32_t thrown;
+} atto_error;
+/* Ends the program for an Error that main did not trap. */
+ATTO_NORETURN void atto_uncaught(atto_str message);
+
 /* Empties the area, then counts `used` bytes of program data against it, so
  * the limit falls at the same allocation as in the reference. */
 void atto_heap_init(uint32_t used);

@@ -7,7 +7,7 @@
 //
 // Dialects:
 //   full    everything attoc-c lowers, including doubles, strings, classes,
-//           enums, `Option`, `Result` and `match`
+//           enums, `Option`, `Result`, `match`, recursion, `throw` and `trap`
 //   common  the subset oreslang-llvmc also accepts: no doubles, string values, classes,
 //           enums, `match`, `while`, `else if`, `let mut`, void functions, shadowing or `,`/`|` conditions. A
 //           `loop` comes first in its function, after its variables, and
@@ -46,6 +46,7 @@ export function generate(seed, dialect) {
   const enums = {}; // type name: [variant]
   let indent, vars, names, cost, mult, loopDepth, fn;
   let inMethod = false;
+  let inClass = false; // also in a constructor
   let pure = false; // inside a `common` `loop`
   let arms = 0; // conditional values around this expression
   const emit = (s) => lines.push('    '.repeat(indent) + s);
@@ -70,7 +71,10 @@ export function generate(seed, dialect) {
   const callable = (ret) => funcs.filter((f) => f.ret === ret && f.cost * mult + cost < BUDGET);
   const call = (f, d) => {
     cost += f.cost * mult;
-    return { s: `${f.name}(${f.params.map((t) => expr(t, d - 1).s).join(', ')})`, p: 9 };
+    const given = f.params.map((t) => expr(t, d - 1).s);
+    // A cheap function sometimes recurses right up to the limit, or past it.
+    if (f.recursive) given.unshift(`${f.cost < 60 && mult === 1 && chance(0.15) ? 1015 + below(15) : below(8)}`);
+    return { s: `${f.name}(${given.join(', ')})`, p: 9 };
   };
 
   const args = (params, d) => params.map((t) => expr(t, d).s).join(', ');
@@ -97,6 +101,13 @@ export function generate(seed, dialect) {
     if (d > 0 && classes.length && chance(0.1)) {
       const e = member(type, d);
       if (e) return e;
+    }
+    // The frontend has no `trap` in a class.
+    const inner = { 'Option<int>': 'int', 'Option<Result<int,string>>': 'Result<int,string>' }[type];
+    if (d > 0 && inner && fn.ret !== undefined && !inClass && chance(0.45)) {
+      const fs = callable(inner);
+      if (fs.length) return { s: `trap ${call(pick(fs), d).s}`, p: 0 };
+      if (inner === 'int') return { s: `trap (${expr('int', d - 1).s})`, p: 0 };
     }
     const names = visible(type);
     const fs = callable(type);
@@ -253,13 +264,18 @@ export function generate(seed, dialect) {
     vars.push({ name, type: 'object', class: c, writable, depth: indent });
     for (const f of c.fields) vars.push({ name: `${name}.${f.name}`, type: f.type, writable, depth: indent });
   };
+  // Leave the function early, from the end of a branch.
+  const leave = () => {
+    if (full && !inClass && chance(fn.name === 'main' ? 0.1 : 0.5)) emit(`throw Error(${expr('string', 1).s});`);
+    else giveBack();
+  };
   const some = (n, d) => { for (let i = 0; i < n; i++) statement(d); };
 
   function branch(d) {
     const arm = () => {
       some(1 + below(2), d - 1);
       if (loopDepth > 0 && (full || pure) && chance(0.35)) emit(chance(0.5) ? 'continue;' : 'break;');
-      else if (loopDepth === 0 && chance(0.12)) giveBack();
+      else if (loopDepth === 0 && chance(0.12)) leave();
     };
     const c = condition();
     block(`if ${c}`, arm);
@@ -300,7 +316,7 @@ export function generate(seed, dialect) {
       block(`on ${pattern}${guard} ->`, () => {
         some(1 + below(2), d - 1);
         if (loopDepth > 0 && chance(0.25)) emit(chance(0.5) ? 'continue;' : 'break;');
-        else if (loopDepth === 0 && chance(0.12)) giveBack();
+        else if (loopDepth === 0 && chance(0.12)) leave();
       });
       vars = scope;
     };
@@ -402,18 +418,29 @@ export function generate(seed, dialect) {
     name: f.type === 'string' ? `(copy! self.${f.name})` : `self.${f.name}`, type: f.type, writable: false, depth: 0,
   });
   const define = (f, params, size, self = null) => {
-    fn = f; inMethod = self !== null; indent = self ? 1 : 0; names = 0; cost = 1; mult = 1; loopDepth = 0;
+    fn = f; inMethod = inClass = self !== null; indent = self ? 1 : 0; names = 0; cost = 1; mult = 1; loopDepth = 0;
     vars = self ? self.fields.map(ownField) : [];
     const sig = params.map((t) => {
       const name = fresh('p');
       vars.push({ name, type: t, writable: false, depth: 0 });
       return `${t} ${name}`;
     });
+    if (f.recursive) sig.unshift('int depth');
     block(`${self ? 'pub mtd' : f.name === 'main' ? 'pub fnc' : 'fnc'} ${f.name}(${sig.join(', ')}): ${f.ret}`, () => {
       if (!full && chance(0.4)) {
         for (let i = below(3); i >= 0; i--) declare('int', literal().s, true);
         loop(2, true);
       }
+      const again = () => {
+        // One call to itself, so the work grows only with the depth.
+        const given = ['depth - 1', ...params.map((t) => expr(t, 1).s)].join(', ');
+        if (f.ret === 'void') return emit(`${f.name}(${given});`);
+        declare(f.ret, `${f.name}(${given})`, true);
+      };
+      if (f.recursive) block('if depth > 0', () => {
+        again();
+        if (f.ret !== 'void' && chance(0.5)) giveBack();
+      });
       some(size, 2);
       // Print what the function computed, so a wrong value can't go unseen.
       if (f.name === 'main' || chance(0.5)) {
@@ -422,7 +449,7 @@ export function generate(seed, dialect) {
       }
       if (f.ret !== 'void') giveBack();
     });
-    f.cost = cost;
+    f.cost = f.recursive ? cost * 8 : cost;
   };
   const DEFAULTS = { int: () => literal().s, bool: () => pick(['true', 'false']), float: () => pick(DOUBLES), string: () => `"${pick(STRINGS)}"` };
   const initial = (t) => (enums[t] ? `${t}.${pick(enums[t])}` : DEFAULTS[t]());
@@ -433,6 +460,7 @@ export function generate(seed, dialect) {
     lines.push(`define class ${c.name} as`);
     for (const f of c.fields) lines.push(`    pub let ${f.type} ${f.name} = ${initial(f.type)};`);
     fn = { name: 'constructor', ret: 'void' };
+    inClass = true;
     indent = 1; names = 0; cost = 1; mult = 1; loopDepth = 0; vars = [];
     const sig = c.params.map((t) => {
       const name = fresh('p');
@@ -470,8 +498,8 @@ export function generate(seed, dialect) {
   for (let i = 0; i < count; i++) {
     if (full && classes.length < 2 && chance(0.35)) defineClass();
     const params = Array.from({ length: below(4) }, anyType);
-    const f = { name: `f${i}`, params, ret: full && chance(0.15) ? 'void' : anyType() };
-    define(f, params, 1 + below(5));
+    const f = { name: `f${i}`, params, ret: full && chance(0.15) ? 'void' : anyType(), recursive: full && chance(0.25) };
+    define(f, params, f.recursive ? below(2) : 1 + below(5));
     lines.push('');
     funcs.push(f);
   }

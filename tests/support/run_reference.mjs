@@ -23,7 +23,8 @@ try {
   status = `RESULT:${BigInt(instance.exports.main() ?? 0)}`;
 } catch (e) {
   const code = instance.exports.panic_code?.value;
-  if (!(e instanceof WebAssembly.RuntimeError) || !code) throw e;
-  status = `PANIC:${code}`;
+  if (e instanceof WebAssembly.Exception) status = 'UNCAUGHT';
+  else if (e instanceof WebAssembly.RuntimeError && code) status = `PANIC:${code}`;
+  else throw e;
 }
 process.stdout.write(JSON.stringify({ stdout: out, status }));

@@ -68,9 +68,10 @@ async function reference(wasmBytes) {
     const result = instance.exports.main();
     return { stdout: out, status: `RESULT:${BigInt(result)}` };
   } catch (e) {
+    if (e instanceof WebAssembly.Exception) return { stdout: out, status: 'UNCAUGHT' };
     const code = instance.exports.panic_code?.value;
     if (!(e instanceof WebAssembly.RuntimeError) || code === undefined) throw e;
-    // Unbounded recursion has no panic code on either side; never compare it.
+    // A trap without a panic code has nothing to compare.
     return { stdout: out, status: code === 0 ? `TRAP:${e.message}` : `PANIC:${code}` };
   }
 }
@@ -80,6 +81,7 @@ function nativeStatus(r) {
   const last = lines[lines.length - 1] || '';
   if (r.status === 0 && last.startsWith('RESULT:')) return last;
   if (r.status === 101 && last.startsWith('PANIC:')) return last;
+  if (r.status === 103 && last === 'UNCAUGHT') return last;
   return `UNEXPECTED(status=${r.status} signal=${r.signal}): ${r.stderr.trim()}`;
 }
 
