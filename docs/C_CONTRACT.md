@@ -8,7 +8,7 @@ attoc-c emits strict C11 with no undefined behaviour for any input it accepts. T
 | Fixed-width types only: `int` is `int64_t`, `bool` is `int32_t` holding 0 or 1 | Implemented |
 | Signed `+ - *`, unary `-` and `/` only through `atto_add64`, `atto_sub64`, `atto_mul64`, `atto_neg64` and `atto_div64` | Implemented |
 | Every subexpression with an effect gets its own temporary, emitted left to right | Implemented; checked by `tests/corpus/call_order.atto` |
-| `And` and `Or` evaluate the second argument only when the first doesn't decide; `Xor` always evaluates both | Implemented; checked by `tests/llvm_only/bool_builtins_lazy.atto` |
+| `And` and `Or` evaluate the second argument only when the first doesn't decide; `Xor` always evaluates both | Implemented; checked by `tests/corpus/bool_builtins_lazy.atto` |
 | No GNU extensions (statement expressions, builtins outside `atto_rt.h`) | Implemented; compiled with `-std=c11 -pedantic-errors -Werror` |
 | Loops lower to `for (;;)` with `break`, and `continue` lowers to `goto` a label before the update | Implemented |
 | Output is a pure function of the source | Implemented; checked by `tests/emit.rs` |

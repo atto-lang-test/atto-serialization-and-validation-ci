@@ -67,9 +67,8 @@ const count = { passed: 0, failed: 0, unsupported: 0 };
 const report = (kind, text) => { count[kind]++; console.log(`${kind} ${text}`); };
 const work = mkdtempSync(join(tmpdir(), 'atto-llvm-parity-'));
 try {
-  // tests/llvm_only holds programs the guest Wasm reference gets wrong.
-  const programs = new Map(['corpus', 'llvm_only'].flatMap((dir) => readdirSync(join(root, 'tests', dir))
-    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(root, 'tests', dir, f)])));
+  const programs = new Map(readdirSync(join(root, 'tests', 'corpus'))
+    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(root, 'tests', 'corpus', f)]));
   const names = [...programs.keys()].sort();
   for (const name of Object.keys(unsupported)) {
     if (!names.includes(name)) report('failed', `${name}: listed as unsupported but not in the corpus`);
