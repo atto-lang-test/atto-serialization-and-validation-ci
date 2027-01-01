@@ -12,12 +12,15 @@
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 use atto_compiler::ast::{BinOp, Type};
-use atto_compiler::check::{self, Builtin, Import, TExpr, TFunc, TProgram, TStmt, TE};
+use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::lexer::Tok;
-use atto_compiler::{lexer, parser, Diagnostic, Pos};
+use atto_compiler::{lexer, module_lower, parser, Diagnostic, Pos};
 use std::fmt::Write;
 
 type R<T> = Result<T, Diagnostic>;
+
+/// How `module_lower` starts the name of a flattened module member.
+const MODULE_MEMBER: &str = "__atto_internal_module_";
 
 /// Version of the shared frontend this emitter was built against.
 pub const FRONTEND_VERSION: &str = atto_compiler::COMPILER_VERSION;
@@ -41,7 +44,7 @@ pub fn check_source(source: &str) -> R<TProgram> {
             format!("source exceeds {} UTF-8 bytes", atto_compiler::SOURCE_CAP),
         ));
     }
-    let toks = lexer::lex(source)?;
+    let toks = module_lower::lower(lexer::lex(source)?)?;
     let mut p = parser::Parser::new(toks);
     let program = p.parse_program()?;
     check::check(&program)
@@ -61,9 +64,14 @@ struct Library<'a> {
 
 /// Names of the unit's `pub fnc` declarations. The checked program does not
 /// keep visibility, so it is read from the tokens. Other public declarations
-/// are refused instead of being left out.
+/// are refused instead of being left out. A plain module is local to its file,
+/// so its members are not exports.
 fn public_functions(source: &str) -> R<Vec<String>> {
-    let toks = lexer::lex(source)?;
+    let lowered = module_lower::lower_with_manifest(lexer::lex(source)?)?;
+    if lowered.modules.iter().any(|m| m.inline_public) {
+        return Err(unsupported("a public module in a library unit"));
+    }
+    let toks = lowered.tokens;
     let mut depth = 0usize;
     let mut names: Vec<String> = Vec::new();
     for (i, t) in toks.iter().enumerate() {
@@ -74,6 +82,9 @@ fn public_functions(source: &str) -> R<Vec<String>> {
                 let next = |n: usize| toks.get(i + n).map(|t| &t.tok);
                 match (w.as_str(), next(1), next(2)) {
                     ("pub", Some(Tok::Ident(f)), Some(Tok::Ident(name))) if f == "fnc" => {
+                        if name.starts_with(MODULE_MEMBER) {
+                            continue;
+                        }
                         if names.contains(name) {
                             return Err(unsupported(format!("overloads of the library export {name}")));
                         }
@@ -235,23 +246,11 @@ impl<'p> FnCx<'p> {
                 self.line(&format!("{t} = {rhs};"));
                 t
             }
-            TExpr::Builtin(Builtin::Xor, a, b) => {
+            TExpr::Xor(a, b) => {
                 let l = self.atom(a)?;
                 let r = self.atom(b)?;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = ({l} ^ {r});"));
-                t
-            }
-            // And and Or skip the second argument once the first decides.
-            TExpr::Builtin(op @ (Builtin::And | Builtin::Or), a, b) => {
-                let l = self.atom(a)?;
-                let t = self.temp(e.ty)?;
-                self.line(&format!("{t} = {l};"));
-                let not = if *op == Builtin::Or { "!" } else { "" };
-                self.open(&format!("if ({not}{t})"));
-                let r = self.atom(b)?;
-                self.line(&format!("{t} = {r};"));
-                self.close("");
                 t
             }
             TExpr::Ternary(c, a, b) => {

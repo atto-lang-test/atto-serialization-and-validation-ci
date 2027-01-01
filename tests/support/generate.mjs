@@ -92,11 +92,7 @@ export function generate(seed, dialect) {
     if (k < 68) return { s: `${at(expr('bool', d - 1), 9)} ${pick(['==', '!='])} ${at(expr('bool', d - 1), 9)}`, p: 5 };
     if (k < 77) return { s: `!${at(expr('bool', d - 1), 9)}`, p: 8 };
     if (k < 80) return { s: `Xor(${expr('bool', d - 1).s}, ${expr('bool', d - 1).s})`, p: 9 };
-    // The pinned frontend's Wasm always evaluates the second argument, but the
-    // language skips it once the first decides. Until that is fixed, keep the
-    // second argument free of calls and overflow, so it can't matter.
-    // tests/llvm_only/bool_builtins_lazy.atto covers the skipping.
-    if (k < 85) return { s: `${pick(['And', 'Or'])}(${expr('bool', d - 1).s}, ${expr('bool', 0).s})`, p: 9 };
+    if (k < 85) return { s: `${pick(['And', 'Or'])}(${expr('bool', d - 1).s}, ${expr('bool', d - 1).s})`, p: 9 };
     return chance(0.5)
       ? { s: `${at(expr('bool', d - 1), 3)} && ${at(expr('bool', d - 1), 4)}`, p: 3 }
       : { s: `${at(expr('bool', d - 1), 2)} || ${at(expr('bool', d - 1), 3)}`, p: 2 };

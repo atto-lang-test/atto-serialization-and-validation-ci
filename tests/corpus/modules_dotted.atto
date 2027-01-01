@@ -1,0 +1,19 @@
+// File-local modules: one flat dotted name each, with both body forms.
+define module text.width as
+    fnc twice(int n): int { return n * 2; }
+    pub fnc wide(int n): int { return twice(n); }
+end
+
+define module text {
+    pub fnc width(): int { return 1; }
+    pub fnc narrow(bool half, int n): int { return half ? 1 : n; }
+}
+
+// Not a call into `text`: only a function that uses the path is limited.
+fnc other(int text): int { return text; }
+
+pub fnc main(): int {
+    stdio.println(text.width.wide(20));
+    stdio.println(text.width());
+    return text.width.wide(18) + text.narrow(false, 4) + other(2);
+}
