@@ -5,7 +5,8 @@
 # usage: scripts/build_llvm_reference.sh <output-dir>
 # env:   LLVM_DIR  LLVM's CMake package directory (required), for example
 #                  /usr/lib/llvm-18/lib/cmake/llvm
-# Writes <output-dir>/{oreslang-llvmc,NativeStringRegion.c,NativeString*.h,REV}.
+# Writes <output-dir>/{oreslang-llvmc,NativeStringRegion.c,NativeString*.h,
+#         NativeRegionHandle.h,REV}.
 set -euo pipefail
 out=${1:?usage: build_llvm_reference.sh <output-dir>}
 : "${LLVM_DIR:?set LLVM_DIR to the LLVM CMake package directory}"
@@ -24,6 +25,6 @@ cmake -S "$work/src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTING=OFF -DLLVM_DIR="$LLVM_DIR"
 cmake --build "$work/build" --target oreslang-llvmc
 cp "$work/build/oreslang-llvmc" "$out/"
-cp "$work/src/src/main/cpp/oreslang/runtime/"{NativeStringRegion.c,NativeString*.h} "$out/"
+cp "$work/src/src/main/cpp/oreslang/runtime/"{NativeStringRegion.c,NativeString*.h,NativeRegionHandle.h} "$out/"
 echo "$rev" > "$out/REV"
 echo "built oreslang-llvmc at $rev in $out"

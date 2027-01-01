@@ -1,4 +1,4 @@
 {
   "bool_logic": "expected '{'",
-  "loops_control": "expected non-keyword identifier"
+  "loops_control": "native realtime source loop requires verified LLVM continuation lowering"
 }
