@@ -69,9 +69,8 @@ const count = { passed: 0, failed: 0, unsupported: 0 };
 const report = (kind, text) => { count[kind]++; console.log(`${kind} ${text}`); };
 const work = mkdtempSync(join(tmpdir(), 'atto-llvm-parity-'));
 try {
-  const corpus = join(root, 'tests', 'corpus');
-  const programs = new Map(readdirSync(corpus)
-    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(corpus, f)]));
+  const programs = new Map(readdirSync(join(root, 'tests', 'corpus'))
+    .filter((f) => f.endsWith('.atto')).map((f) => [basename(f, '.atto'), join(root, 'tests', 'corpus', f)]));
   const names = [...programs.keys()].sort();
   for (const name of Object.keys(unsupported)) {
     if (!names.includes(name)) report('failed', `${name}: listed as unsupported but not in the corpus`);

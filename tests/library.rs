@@ -109,3 +109,23 @@ fn units_outside_the_profile_are_refused() {
         assert!(atto_c::compile_library(ok, unit, header).is_err(), "{unit} {header}");
     }
 }
+
+#[test]
+fn a_module_in_a_library_unit_stays_local() {
+    // The members of an `as ... end` body sit at brace depth zero.
+    for (open, close) in [("as", "end"), ("{", "}")] {
+        let module = |head: &str| {
+            format!(
+                "{head} math.steps {open} pub fnc twice(int a): int {{ return a * 2; }} {close}\n\
+                 pub fnc ok(int a): int {{ return math.steps.twice(a); }}\n"
+            )
+        };
+        let c = atto_c::compile_library(&module("define module"), "core/x", "x.atto.h").unwrap();
+        assert!(c.contains("atto_core_x_ok("), "{c}");
+        let external: Vec<&str> = c.lines().filter(|l| l.contains("twice") && !l.starts_with("static") && l.contains("atto_core_x")).collect();
+        assert_eq!(external, Vec::<&str>::new());
+        // A C name for the members of a public module is not specified.
+        let err = atto_c::compile_library(&module("define pub module"), "core/x", "x.atto.h").unwrap_err();
+        assert_eq!(err.code, "E_C_UNSUPPORTED");
+    }
+}
