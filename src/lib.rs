@@ -1,6 +1,6 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
-//! Scope: closed scalar programs (`int`, `bool`, `double`, functions, `if`,
+//! Scope: closed programs (`int`, `bool`, `double`, `string`, functions, `if`,
 //! loops, `stdio.print`/`println` of those types and string literals). Every other
 //! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
@@ -13,7 +13,7 @@
 //! * output is a pure function of the source (no hash maps, clocks, randomness).
 
 use atto_compiler::ast::{BinOp, Type};
-use atto_compiler::check::{self, Import, TExpr, TFunc, TProgram, TStmt, TE};
+use atto_compiler::check::{self, Import, StrOp, TExpr, TFunc, TProgram, TStmt, TE};
 use atto_compiler::lexer::Tok;
 use atto_compiler::{lexer, module_lower, parser, Diagnostic, Pos};
 use std::fmt::Write;
@@ -139,9 +139,15 @@ fn cty(t: Type) -> R<&'static str> {
         Type::Int => Ok("int64_t"),
         Type::Bool => Ok("int32_t"),
         Type::Float => Ok("double"),
+        Type::Str => Ok("atto_str"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
     }
+}
+
+/// Initializer for a local or temporary; `atto_str` is a struct.
+fn zero(c: &str) -> &'static str {
+    if c == "atto_str" { "{NULL, 0}" } else { "0" }
 }
 
 /// Exact C11 hexadecimal constant, so no C compiler's decimal rounding matters.
@@ -187,8 +193,21 @@ struct FnCx<'p> {
     /// Open loops: (label id, whether a `continue` targets it).
     loops: Vec<(usize, bool)>,
     depth: usize,
-    /// Whether any value is a `double`.
+    uses: Uses,
+}
+
+/// Value types that need their own runtime header.
+#[derive(Clone, Copy, Default)]
+struct Uses {
     doubles: bool,
+    strings: bool,
+}
+
+impl Uses {
+    fn note(&mut self, t: Type) {
+        self.doubles |= t == Type::Float;
+        self.strings |= t == Type::Str;
+    }
 }
 
 impl<'p> FnCx<'p> {
@@ -219,17 +238,46 @@ impl<'p> FnCx<'p> {
         self.line(&format!("}}{tail}"));
     }
 
+    fn in_data(&self, offset: u32, len: u32) -> R<()> {
+        match offset.checked_add(len) {
+            Some(end) if end as usize <= self.p.data.len() => Ok(()),
+            _ => Err(unsupported("a string literal outside the module data")),
+        }
+    }
+
     /// Lower `e` and return a side-effect-free C operand (literal, local or
     /// temporary). Effects are emitted as statements, left to right.
     /// Void expressions return an empty string.
     fn atom(&mut self, e: &TE) -> R<String> {
-        self.doubles |= e.ty == Type::Float;
+        self.uses.note(e.ty);
         Ok(match &e.e {
             TExpr::I64(n) if *n == i64::MIN => "INT64_MIN".into(),
             TExpr::I64(n) => format!("INT64_C({n})"),
             TExpr::F64(v) => c_double(*v)?,
             TExpr::Bool(b) => (if *b { "1" } else { "0" }).into(),
+            TExpr::StrConst(offset, len) => {
+                self.in_data(*offset, *len)?;
+                format!("((atto_str){{atto_data + {offset}, {len}}})")
+            }
             TExpr::Local(i) => format!("v{i}"),
+            TExpr::Str(op, a, b) => {
+                let f = match op {
+                    StrOp::Eq => "atto_str_eq",
+                    StrOp::StartsWith => "atto_str_starts_with",
+                    StrOp::EndsWith => "atto_str_ends_with",
+                    StrOp::Contains => "atto_str_contains",
+                    StrOp::Trim => "atto_str_trim",
+                    StrOp::Concat => "atto_str_concat",
+                    StrOp::Cmp => "atto_str_cmp",
+                };
+                let mut args = self.atom(a)?;
+                if let Some(b) = b {
+                    args = format!("{args}, {}", self.atom(b)?);
+                }
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {f}({args});"));
+                t
+            }
             TExpr::Neg(a) => {
                 let x = self.atom(a)?;
                 let t = self.temp(e.ty)?;
@@ -337,11 +385,20 @@ impl<'p> FnCx<'p> {
                 String::new()
             }
             TExpr::PrintStr { offset, len, newline } => {
-                let end = offset.checked_add(*len).filter(|e| *e as usize <= self.p.data.len());
-                if end.is_none() {
-                    return Err(unsupported("a string literal outside the module data"));
-                }
+                self.in_data(*offset, *len)?;
                 self.line(&format!("atto_print_str(atto_data + {offset}, {len});"));
+                if *newline {
+                    self.line("atto_print_newline();");
+                }
+                String::new()
+            }
+            // `tmp` is a scratch local for the Wasm emitter only.
+            TExpr::PrintStrVal { value, newline, .. } => {
+                let v = self.atom(value)?;
+                // Name the operand: it is used twice.
+                let t = self.temp(Type::Str)?;
+                self.line(&format!("{t} = {v};"));
+                self.line(&format!("atto_print_str({t}.ptr, {t}.len);"));
                 if *newline {
                     self.line("atto_print_newline();");
                 }
@@ -454,8 +511,8 @@ fn signature(p: &TProgram, i: usize) -> R<String> {
     ))
 }
 
-fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<bool> {
-    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, doubles: false };
+fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String, uses: &mut Uses) -> R<()> {
+    let mut cx = FnCx { p, body: String::new(), temps: Vec::new(), labels: 0, loops: Vec::new(), depth: 1, uses: Uses::default() };
     cx.stmts(&f.body)?;
     if f.ret == Type::Void {
         cx.line("return;");
@@ -465,14 +522,20 @@ fn function(p: &TProgram, i: usize, f: &TFunc, out: &mut String) -> R<bool> {
     }
     writeln!(out, "{} {{", signature(p, i)?).unwrap();
     for (j, t) in f.locals.iter().enumerate() {
-        writeln!(out, "    {} v{} = 0;", cty(*t)?, j + f.params.len()).unwrap();
+        let c = cty(*t)?;
+        writeln!(out, "    {c} v{} = {};", j + f.params.len(), zero(c)).unwrap();
     }
     for (j, c) in cx.temps.iter().enumerate() {
-        writeln!(out, "    {c} t{j} = 0;").unwrap();
+        writeln!(out, "    {c} t{j} = {};", zero(c)).unwrap();
     }
     out.push_str(&cx.body);
     out.push_str("}\n\n");
-    Ok(cx.doubles || f.ret == Type::Float || f.params.iter().chain(&f.locals).any(|t| *t == Type::Float))
+    for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
+        cx.uses.note(*t);
+    }
+    uses.doubles |= cx.uses.doubles;
+    uses.strings |= cx.uses.strings;
+    Ok(())
 }
 
 fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
@@ -484,7 +547,7 @@ fn emit_library(p: &TProgram, library: &Library, mut out: String) -> R<String> {
     }
     out.push('\n');
     for (i, f) in bodies() {
-        function(p, i, f, &mut out)?;
+        function(p, i, f, &mut out, &mut Uses::default())?;
     }
     for name in &library.exports {
         let (i, f) = bodies()
@@ -523,9 +586,6 @@ pub fn emit(p: &TProgram) -> R<String> {
 }
 
 fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
-    if p.heap {
-        return Err(unsupported("classes or heap objects"));
-    }
     if !p.actors.is_empty() || !p.globals.is_empty() {
         return Err(unsupported("actors"));
     }
@@ -549,9 +609,9 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     }
 
     let mut functions = String::new();
-    let mut doubles = false;
+    let mut uses = Uses::default();
     for (i, f) in p.funcs.iter().enumerate() {
-        doubles |= function(p, i, f, &mut functions)?;
+        function(p, i, f, &mut functions, &mut uses)?;
     }
 
     let mut out = String::new();
@@ -561,11 +621,18 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     )
     .unwrap();
     out.push_str("#include \"atto_rt.h\"\n");
-    if doubles {
+    if uses.doubles {
         out.push_str("#include \"atto_rt_f64.h\"\n");
+    }
+    if uses.strings {
+        out.push_str("#include \"atto_rt_str.h\"\n");
     }
     out.push('\n');
     if let Some(l) = library {
+        // Joined strings are never freed, so repeated calls would fill the area.
+        if uses.strings {
+            return Err(unsupported("string values in a library unit"));
+        }
         return emit_library(p, l, out);
     }
     // At least one byte so the array is valid C even without literals.
@@ -586,10 +653,14 @@ fn emit_unit(p: &TProgram, library: Option<&Library>) -> R<String> {
     out.push('\n');
     out.push_str(&functions);
     let entry = fn_name(p, p.main)?;
+    out.push_str("int64_t atto_guest_main(void) {\n");
+    if uses.strings {
+        writeln!(out, "    atto_heap_init({});", p.data.len()).unwrap();
+    }
     if main.ret == Type::Void {
-        writeln!(out, "int64_t atto_guest_main(void) {{\n    {entry}();\n    return 0;\n}}").unwrap();
+        writeln!(out, "    {entry}();\n    return 0;\n}}").unwrap();
     } else {
-        writeln!(out, "int64_t atto_guest_main(void) {{\n    return {entry}();\n}}").unwrap();
+        writeln!(out, "    return {entry}();\n}}").unwrap();
     }
     Ok(out)
 }

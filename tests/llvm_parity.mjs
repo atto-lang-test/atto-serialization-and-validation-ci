@@ -62,6 +62,8 @@ console.log(`# reference: oreslang-llvmc at atto-source.llvm ${built}`);
 console.log(`# clang: ${must(clang, ['--version']).stdout.split('\n')[0]}`);
 console.log(`# cc: ${cc} (${must(cc, ['--version']).stdout.split('\n')[0]})`);
 
+// Programs that reach a limit the two backends set differently.
+const DIFFERENT_LIMITS = { panic_string_memory: 'its string memory is larger than 1 MiB' };
 const TRAPS = new Set(['SIGILL', 'SIGTRAP']);
 const count = { passed: 0, failed: 0, unsupported: 0 };
 const report = (kind, text) => { count[kind]++; console.log(`${kind} ${text}`); };
@@ -74,6 +76,7 @@ try {
     if (!names.includes(name)) report('failed', `${name}: listed as unsupported but not in the corpus`);
   }
   for (const name of names) {
+    if (DIFFERENT_LIMITS[name]) { report('unsupported', `${name}: not compared, ${DIFFERENT_LIMITS[name]}`); continue; }
     try {
       const src = programs.get(name);
       const ir = run(llvmc, [src]);

@@ -12,7 +12,7 @@ const imports = {
     print_bool: (b) => { out += b ? 'true' : 'false'; },
     print_str: (off, len) => {
       if (len === 0) return; // with only empty literals, no memory is exported
-      out += new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, off, len));
+      out += new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(instance.exports.memory.buffer, off, len));
     },
     print_newline: () => { out += '\n'; },
   },

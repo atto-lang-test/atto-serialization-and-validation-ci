@@ -34,6 +34,17 @@ fn doubles_add_one_header_and_exact_constants() {
 }
 
 #[test]
+fn strings_add_one_header_and_count_program_data() {
+    let c = atto_c::compile_to_c("pub fnc main(): int { let string s = \"abc\"; stdio.println(s + \"de\"); return 0; }").unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_str.h\""]);
+    assert!(c.contains("atto_heap_init(5);"), "{c}");
+    // Printing a literal needs no string values.
+    let c = atto_c::compile_to_c("pub fnc main(): int { stdio.println(\"abc\"); return 0; }").unwrap();
+    assert!(!c.contains("atto_rt_str.h") && !c.contains("atto_heap_init"), "{c}");
+}
+
+#[test]
 fn a_double_never_becomes_an_int() {
     let err = atto_c::compile_to_c("pub fnc main(): int { val int n = 4 / 2; return n; }").unwrap_err();
     assert_eq!(err.code, "E_TYPE", "{err}");
@@ -43,7 +54,6 @@ fn a_double_never_becomes_an_int() {
 fn unsupported_constructs_fail_closed() {
     for src in [
         "define class Box as pub let int n = 20; end\npub fnc main(): int { val b = new Box(); return b.n; }",
-        "pub fnc main(): int { let s = \"abc\"; stdio.println(s); return 0; }",
     ] {
         let err = atto_c::compile_to_c(src).expect_err(src);
         assert_eq!(err.code, "E_C_UNSUPPORTED", "{src}: {err}");

@@ -97,6 +97,7 @@ fn units_outside_the_profile_are_refused() {
         "pub fnc main(): int { return 0; }",
         "pub fnc ok(int a, int b): int { return a + b; }",
         "pub fnc show(int a): int { stdio.println(a); return a; }",
+        "fnc same(string a): bool { return a == \"x\"; }",
         "pub fnc half(int a): float { return 0.5; }",
         "pub define class P as pub int x; end",
         "export pub fnc ok;",
