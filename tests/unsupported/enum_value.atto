@@ -1,0 +1,8 @@
+define enum Color as
+    Red
+    Green
+end
+pub fnc main(): int {
+    val c = Color.Green;
+    return c == Color.Red ? 1 : 0;
+}

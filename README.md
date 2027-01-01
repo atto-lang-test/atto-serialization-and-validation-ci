@@ -2,7 +2,7 @@
 
 # atto-source.c
 
-AttoLang backend that lowers checked typed IR to portable C11, built by gcc, clang, tcc or CompCert. **Status: M0 plus doubles and strings, closed programs without classes or actors.** See [Current scope](#current-scope) for exactly what runs today.
+AttoLang backend that lowers checked typed IR to portable C11, built by gcc, clang, tcc or CompCert. **Status: M0 plus doubles, strings and classes, closed programs without enums or actors.** See [Current scope](#current-scope) for exactly what runs today.
 
 ## Backend design role
 
@@ -18,9 +18,9 @@ AttoLang backend that lowers checked typed IR to portable C11, built by gcc, cla
 
 `attoc-c` takes one `.atto` file through the shared checked frontend from [atto-source.llvm](https://github.com/atto-lang/atto-source.llvm) (`frontend/`, crate `atto-compiler-browser`, pinned by commit in `Cargo.toml`). It then emits one C11 translation unit.
 
-- **Lowered:** `int` (checked signed 64-bit), `bool`, `string` and `double` (IEEE binary64; the shared frontend only accepts the name `float` so far); functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; file-local modules with plain or dotted names (`define module foo.bar`); `/`, which always gives a double; string `+`, comparisons, `trim`, `starts_with`, `ends_with` and `contains_literal`; `Integer.div_trunc` by divisors the checker proves safe; `stdio.print`/`println` of all four types.
-- **Rejected with `E_C_UNSUPPORTED`:** classes and heap objects, enums and ADTs, actors, generators, throw/trap, and every other import.
-- **Library units:** `--emit=c-library` compiles a file without `main` whose public functions use only `int` and `bool`. Units with string values are rejected for now, because joined strings are never freed. See [Linking a unit from C](#linking-a-unit-from-c).
+- **Lowered:** `int` (checked signed 64-bit), `bool`, `string` and `double` (IEEE binary64; the shared frontend only accepts the name `float` so far); functions and recursion; `if`/`else`; `while`, `for` and `loop` with `break`/`continue`; the ternary operator; comparisons; eager `,` and `|` condition combinators; `And`/`Or`/`Xor`; classes with fields, constructors, methods and `copy!`/`copy!!`; attached struct values (`type Point = struct { ... } with { ... }`) in the forms the shared frontend accepts; file-local modules with plain or dotted names (`define module foo.bar`); `/`, which always gives a double; string `+`, comparisons, `trim`, `starts_with`, `ends_with` and `contains_literal`; `Integer.div_trunc` by divisors the checker proves safe; `stdio.print`/`println` of all four types.
+- **Rejected with `E_C_UNSUPPORTED`:** enums and ADTs, actors, generators, throw/trap, and every other import.
+- **Library units:** `--emit=c-library` compiles a file without `main` whose public functions use only `int` and `bool`. Units with string or class values are rejected for now, because joined strings and objects are never freed. See [Linking a unit from C](#linking-a-unit-from-c).
 - **Known gap:** the guest Wasm stops recursion deeper than 1,024 calls with panic code 6. The C output does not check depth, so it keeps going until the native stack runs out.
 - **Not yet:** `#line` mapping (the typed IR has no spans), the actor runtime, CompCert and embedded targets.
 
@@ -56,7 +56,7 @@ FUZZ_LLVM=1 LLVM_CLANG=clang-18 node tests/fuzz.mjs    # and against LLVM native
 node tests/fuzz.mjs --seed 42 --count 1                # replay one program
 ```
 
-`tests/fuzz.mjs` generates valid programs, compiles each one every way and compares the results. The same seed always gives the same program. A failing program is shrunk and saved in `build/fuzz-failures/`. `FUZZ_LLVM=1` switches to the smaller set of syntax that `oreslang-llvmc` also accepts, which has no doubles, and no string values here.
+`tests/fuzz.mjs` generates valid programs, compiles each one every way and compares the results. The same seed always gives the same program. A failing program is shrunk and saved in `build/fuzz-failures/`. `FUZZ_LLVM=1` switches to the smaller set of syntax that `oreslang-llvmc` also accepts, which has no doubles, and no string values or classes here.
 
 Manual compile:
 
