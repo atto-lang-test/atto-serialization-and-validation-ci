@@ -1,4 +1,7 @@
 {
   "bool_logic": "expected '{'",
+  "division_double": "native floating-point/decimal literal unsupported",
+  "double_arith": "native floating-point/decimal literal unsupported",
+  "double_print": "native floating-point/decimal literal unsupported",
   "loops_control": "native realtime source loop requires verified LLVM continuation lowering"
 }

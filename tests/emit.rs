@@ -22,9 +22,27 @@ fn output_uses_only_the_runtime_header_and_checked_math() {
 }
 
 #[test]
+fn doubles_add_one_header_and_exact_constants() {
+    let c = atto_c::compile_to_c("pub fnc main(): int { stdio.println(0.1 + 1 / 2); return 0; }").unwrap();
+    let includes: Vec<&str> = c.lines().filter(|l| l.starts_with("#include")).collect();
+    assert_eq!(includes, ["#include \"atto_rt.h\"", "#include \"atto_rt_f64.h\""]);
+    assert!(c.contains("0x1.999999999999ap-4"), "literals are exact:\n{c}");
+    assert!(!c.contains("atto_div64"), "`/` is not whole-number division:\n{c}");
+    // No value is a double here, only the operands of the comparison.
+    let c = atto_c::compile_to_c("pub fnc main(): int { if (1.5 < 2.5) { return 1; } return 0; }").unwrap();
+    assert!(c.contains("atto_rt_f64.h"), "{c}");
+}
+
+#[test]
+fn a_double_never_becomes_an_int() {
+    let err = atto_c::compile_to_c("pub fnc main(): int { val int n = 4 / 2; return n; }").unwrap_err();
+    assert_eq!(err.code, "E_TYPE", "{err}");
+}
+
+#[test]
 fn unsupported_constructs_fail_closed() {
     for src in [
-        "pub fnc main(): int { let x = 1.5; stdio.println(x); return 0; }",
+        "define class Box as pub let int n = 20; end\npub fnc main(): int { val b = new Box(); return b.n; }",
         "pub fnc main(): int { let s = \"abc\"; stdio.println(s); return 0; }",
     ] {
         let err = atto_c::compile_to_c(src).expect_err(src);

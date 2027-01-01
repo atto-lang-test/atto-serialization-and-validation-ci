@@ -92,14 +92,14 @@ try {
       writeFileSync(ll, ir.stdout);
       must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll, join(ref, 'NativeStringRegion.c'),
         join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', refExe]);
-      const want = run(refExe, [], 10000);
+      const want = run(refExe, []);
 
       const c = join(work, `${name}.c`);
       must(attoc, [src, '-o', c]);
       for (const opt of opts) {
         const exe = join(work, `${name}-c${opt}`);
         must(cc, ['-std=c11', opt, '-I', join(root, 'runtime'), c, join(root, 'runtime', 'atto_rt.c'), '-o', exe]);
-        const got = run(exe, [], 10000);
+        const got = run(exe, []);
         const last = got.stderr.trim().split('\n').pop();
         const result = got.status === 0 ? /^RESULT:(-?\d+)$/.exec(last)?.[1] : undefined;
         const panicked = got.status === 101 && /^PANIC:\d+$/.test(last);

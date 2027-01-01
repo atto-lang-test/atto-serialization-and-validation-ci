@@ -1,12 +1,14 @@
 // Run one reference guest Wasm module and print {stdout, status} as JSON.
 // A separate process, so the caller can put a time limit on it.
 import { readFileSync } from 'node:fs';
+import { javaDouble } from './java_double.mjs';
 
 let out = '';
 let instance;
 const imports = {
   atto: {
     print_i64: (n) => { out += n.toString(); },
+    print_f64: (v) => { out += javaDouble(v); },
     print_bool: (b) => { out += b ? 'true' : 'false'; },
     print_str: (off, len) => {
       if (len === 0) return; // with only empty literals, no memory is exported

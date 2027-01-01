@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { javaDouble } from './support/java_double.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const attoc = process.env.ATTOC_C || join(root, 'target', 'debug', 'attoc-c');
@@ -45,6 +46,7 @@ async function reference(wasmBytes) {
   const imports = {
     atto: {
       print_i64: (n) => { out += n.toString(); },
+      print_f64: (v) => { out += javaDouble(v); },
       print_bool: (b) => { out += b ? 'true' : 'false'; },
       print_str: (off, len) => {
         out += dec.decode(new Uint8Array(instance.exports.memory.buffer, off, len));
@@ -121,7 +123,7 @@ try {
     }
   }
 
-  // Negative cases: constructs outside M0 must fail closed, never emit C.
+  // Negative cases: unsupported constructs must fail closed, never emit C.
   const unsupported = join(root, 'tests', 'unsupported');
   for (const file of readdirSync(unsupported).filter((f) => f.endsWith('.atto')).sort()) {
     const name = basename(file, '.atto');

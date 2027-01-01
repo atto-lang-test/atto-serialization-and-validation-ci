@@ -6,8 +6,8 @@
 // the work that nested loops and calls can multiply up to.
 //
 // Dialects:
-//   full    everything attoc-c lowers
-//   common  the subset oreslang-llvmc also accepts: no `while`, `else if`,
+//   full    everything attoc-c lowers, including doubles
+//   common  the subset oreslang-llvmc also accepts: no doubles, `while`, `else if`,
 //           `let mut`, void functions, shadowing or `,`/`|` conditions. A
 //           `loop` comes first in its function, after its variables, and
 //           holds only int writes without division and branches. A `for`
@@ -16,6 +16,7 @@
 
 const MAX = 9223372036854775807n;
 const EDGES = [MAX, -MAX - 1n, MAX - 1n, -MAX, 4611686018427387904n, 3037000500n, -3037000499n, 4294967296n, 2147483648n, -2147483648n];
+const DOUBLES = ['0.0', '0.5', '1.0', '2.5', '0.1', '3.0', '1000.0', '0.001', '1234567.875', '10000000.0', '123456789012345680.0'];
 const STRINGS = ['', 'x', 'a b', '%d %s %n', '\\"q\\"', 'tab\\there', 'line\\nbreak', 'back\\\\slash', '??/', '*/ // /*', 'é→😀'];
 const BUDGET = 3000;
 
@@ -53,6 +54,8 @@ export function generate(seed, dialect) {
     const n = chance(0.03) ? pick(EDGES) : BigInt(chance(0.8) ? below(12) - 3 : below(2001) - 1000);
     return { s: `${n}`, p: n < 0n ? 8 : 9 };
   };
+  // Any int or double operand; only `float` decides what the operator gives.
+  const number = (d) => expr(chance(0.4) ? 'int' : 'float', d);
   const callable = (ret) => funcs.filter((f) => f.ret === ret && f.cost * mult + cost < BUDGET);
   const call = (f, d) => {
     cost += f.cost * mult;
@@ -64,6 +67,7 @@ export function generate(seed, dialect) {
     if (d <= 0) {
       if (names.length && chance(0.75)) return { s: pick(names).name, p: 9 };
       if (type === 'int') return literal();
+      if (type === 'float') return { s: pick(DOUBLES), p: 9 };
       if (chance(0.3)) return { s: chance(0.5) ? 'true' : 'false', p: 9 };
       return { s: `${at(expr('int', 0), 6)} ${pick(['<', '>=', '!='])} ${at(expr('int', 0), 6)}`, p: 5 };
     }
@@ -85,12 +89,29 @@ export function generate(seed, dialect) {
       if (k < 52 && !pure) {
         // Frontend rule: only literal divisors it can prove safe.
         const by = pick([1, 2, 3, 7, 10, 16, 1000, -2, -3, -10]);
-        return { s: `${at(expr('int', d - 1), 7)} / ${by}`, p: 7 };
+        return { s: `Integer.div_trunc(${expr('int', d - 1).s}, ${by})`, p: 9 };
       }
       if (k < 64) return { s: `${at(expr('int', d - 1), 7)} * ${at(expr('int', d - 1), 8)}`, p: 7 };
       return { s: `${at(expr('int', d - 1), 6)} ${k < 83 ? '+' : '-'} ${at(expr('int', d - 1), 7)}`, p: 6 };
     }
+    if (type === 'float') {
+      if (k < 30) return expr('float', 0);
+      if (k < 38) {
+        const e = expr('float', d - 1);
+        return { s: `-${e.p < 9 || chance(0.2) ? `(${e.s})` : e.s}`, p: 8 };
+      }
+      // `/` gives a double whatever its operands are. The other operators
+      // need at least one double.
+      if (k < 62) return { s: `${at(number(d - 1), 7)} / ${at(number(d - 1), 8)}`, p: 7 };
+      const [op, p] = k < 78 ? ['*', 7] : k < 90 ? ['+', 6] : ['-', 6];
+      const [l, r] = pick([['float', 'float'], ['float', 'int'], ['int', 'float']]);
+      return { s: `${at(expr(l, d - 1), p)} ${op} ${at(expr(r, d - 1), p + 1)}`, p };
+    }
     if (k < 28) return expr('bool', 0);
+    if (full && k < 40) {
+      const [l, r] = [expr('float', d - 1), expr('float', d - 1)];
+      return { s: `${at(l, 6)} ${pick(['<', '<=', '>', '>=', '==', '!='])} ${at(r, 6)}`, p: 5 };
+    }
     if (k < 62) {
       return { s: `${at(expr('int', d - 1), 6)} ${pick(['<', '<=', '>', '>=', '==', '!='])} ${at(expr('int', d - 1), 6)}`, p: 5 };
     }
@@ -111,7 +132,7 @@ export function generate(seed, dialect) {
     // ternary, `if (a ? b : c) {`, so move such a condition into an argument.
     return c.includes('?') ? `And(true, ${c})` : c;
   };
-  const type = () => (chance(0.72) ? 'int' : 'bool');
+  const type = () => (full && chance(0.2) ? 'float' : chance(0.72) ? 'int' : 'bool');
   const print = () => {
     const what = chance(0.12) ? `"${pick(STRINGS)}"` : expr(type(), 3).s;
     emit(`stdio.${chance(0.85) ? 'println' : 'print'}(${what});`);
@@ -128,7 +149,7 @@ export function generate(seed, dialect) {
   };
   const declare = (t, value, writable) => {
     const old = full && chance(0.08) ? visible(t).filter((v) => v.depth < indent) : [];
-    const name = old.length ? pick(old).name : fresh(t === 'int' ? 'n' : 'b');
+    const name = old.length ? pick(old).name : fresh({ int: 'n', bool: 'b', float: 'x' }[t]);
     const form = full && chance(0.5) ? (writable ? 'let mut' : 'let') : `let ${t}`;
     emit(`${form} ${name} = ${value};`);
     vars.push({ name, type: t, writable, depth: indent });
@@ -234,7 +255,7 @@ export function generate(seed, dialect) {
       some(size, 2);
       // Print what the function computed, so a wrong value can't go unseen.
       if (f.name === 'main' || chance(0.5)) {
-        for (const v of [...visible('int'), ...visible('bool')]) { cost += mult; emit(`stdio.println(${v.name});`); }
+        for (const v of [...visible('int'), ...visible('bool'), ...visible('float')]) { cost += mult; emit(`stdio.println(${v.name});`); }
       }
       if (f.ret !== 'void') giveBack();
     });

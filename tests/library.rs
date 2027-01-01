@@ -82,6 +82,15 @@ fn library_output_is_deterministic_and_has_no_entry_point() {
 }
 
 #[test]
+fn a_unit_can_use_doubles_inside() {
+    let unit = UNIT.replace("return square(root) == value;", "return root * root / 2 == value / 2;");
+    assert_ne!(unit, UNIT);
+    let dir = dir("double", &unit, HEADER);
+    let built = cc(&dir.0, &["-c", "unit.c", "-o", "unit.o"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+}
+
+#[test]
 fn units_outside_the_profile_are_refused() {
     let ok = "pub fnc ok(int a): int { return a; }\n";
     for extra in [

@@ -6,12 +6,74 @@
  *   - a normal return writes "RESULT:<main result>" to stderr and exits 0.
  */
 #include "atto_rt.h"
+#include "atto_rt_f64.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 void atto_print_i64(int64_t value) { printf("%" PRId64, value); }
+
+/* Shortest decimal, of at least two digits, that reads back as `v`, which is
+ * finite and positive. Fills `digits` and returns the power of ten of the
+ * first one. */
+static int shortest_digits(double v, char digits[18]) {
+    char text[32];
+    int n = 1;
+    for (;;) {
+        ++n; /* 17 digits always read back */
+        snprintf(text, sizeof text, "%.*e", n - 1, v);
+        if (n == 17 || strtod(text, NULL) == v) break;
+        /* Below a power of two the gap between doubles halves, so the nearest
+         * n-digit decimal can miss while the next one up still reads back. */
+        int i = n; /* text is d.ddd e+xx: digits at 0 and 2..n */
+        while (i >= 0 && (text[i] == '9' || text[i] == '.')) {
+            if (text[i] == '9') text[i] = '0';
+            --i;
+        }
+        if (i < 0) continue; /* all nines: fewer digits were already tried */
+        ++text[i];
+        if (strtod(text, NULL) == v) break;
+    }
+    digits[0] = text[0];
+    memcpy(digits + 1, text + 2, (size_t)n - 1);
+    digits[n] = '\0';
+    return (int)strtol(strchr(text, 'e') + 1, NULL, 10);
+}
+
+void atto_print_f64(double value) {
+    char digits[18];
+    if (value != value) {
+        fputs("NaN", stdout);
+        return;
+    }
+    if (value < 0 || (value == 0 && 1 / value < 0)) {
+        putchar('-');
+        value = -value;
+    }
+    if (value == 0) {
+        fputs("0.0", stdout);
+        return;
+    }
+    if (value > DBL_MAX) {
+        fputs("Infinity", stdout);
+        return;
+    }
+    const int e = shortest_digits(value, digits);
+    const int n = (int)strlen(digits);
+    if (e < -3 || e >= 7) {
+        printf("%c.%sE%d", digits[0], digits + 1, e);
+    } else if (e < 0) {
+        /* 1.0E-3 is written 0.001, without the padding zero. */
+        const int shown = n == 2 && digits[1] == '0' ? 1 : n;
+        printf("0.%.*s%.*s", -e - 1, "00", shown, digits);
+    } else if (n > e + 1) {
+        printf("%.*s.%s", e + 1, digits, digits + e + 1);
+    } else {
+        printf("%s%.*s.0", digits, e + 1 - n, "000000");
+    }
+}
 
 void atto_print_bool(int32_t value) { fputs(value ? "true" : "false", stdout); }
 

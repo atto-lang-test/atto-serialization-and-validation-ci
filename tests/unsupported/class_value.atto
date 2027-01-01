@@ -1,0 +1,6 @@
+define class Box as pub let int n = 20; end
+pub fnc main(): int {
+    val b = new Box();
+    stdio.println(b.n);
+    return 0;
+}
