@@ -6,9 +6,10 @@
 // the work that nested loops and calls can multiply up to.
 //
 // Dialects:
-//   full    everything attoc-c lowers, including doubles, strings and classes
+//   full    everything attoc-c lowers, including doubles, strings, classes,
+//           enums, `Option`, `Result` and `match`
 //   common  the subset oreslang-llvmc also accepts: no doubles, string values, classes,
-//           `while`, `else if`, `let mut`, void functions, shadowing or `,`/`|` conditions. A
+//           enums, `match`, `while`, `else if`, `let mut`, void functions, shadowing or `,`/`|` conditions. A
 //           `loop` comes first in its function, after its variables, and
 //           holds only int writes without division and branches. A `for`
 //           holds no `break` or `continue`. A conditional value calls no
@@ -19,6 +20,12 @@ const EDGES = [MAX, -MAX - 1n, MAX - 1n, -MAX, 4611686018427387904n, 3037000500n
 const DOUBLES = ['0.0', '0.5', '1.0', '2.5', '0.1', '3.0', '1000.0', '0.001', '1234567.875', '10000000.0', '123456789012345680.0'];
 const STRINGS = ['', 'x', 'a b', '%d %s %n', '\\"q\\"', 'tab\\there', 'line\\nbreak', 'back\\\\slash', '??/', '*/ // /*', 'é→😀', ' pad ', '！', '😀', 'a'];
 const BUDGET = 3000;
+// The built-in types with a payload: {variant: payload type or null}.
+const TAGGED = {
+  'Option<int>': { None: null, Some: 'int' },
+  'Result<int,string>': { Ok: 'int', Err: 'string' },
+  'Option<Result<int,string>>': { None: null, Some: 'Result<int,string>' },
+};
 
 export function generate(seed, dialect) {
   const full = dialect === 'full';
@@ -36,6 +43,7 @@ export function generate(seed, dialect) {
   const lines = [];
   const funcs = []; // {name, params: [type], ret, cost}
   const classes = []; // {name, fields: [{name, type}], params: [type], cost, methods: like funcs}
+  const enums = {}; // type name: [variant]
   let indent, vars, names, cost, mult, loopDepth, fn;
   let inMethod = false;
   let pure = false; // inside a `common` `loop`
@@ -83,13 +91,38 @@ export function generate(seed, dialect) {
     return { s: text(), p: 9 };
   };
 
+  // `Some(...)` and friends are allowed only where the type is already known:
+  // an initializer, an assigned value, an argument, a result or a payload.
+  const tagged = (type, d) => {
+    if (d > 0 && classes.length && chance(0.1)) {
+      const e = member(type, d);
+      if (e) return e;
+    }
+    const names = visible(type);
+    const fs = callable(type);
+    if (d > 0 && fs.length && chance(0.4)) return call(pick(fs), d);
+    if (names.length && chance(0.4)) {
+      const [a, b] = [pick(names).name, pick(names).name];
+      return { s: chance(0.3) ? `${at(expr('bool', d - 1), 1)} ? ${a} : ${b}` : a, p: 0 };
+    }
+    const [variant, payload] = pick(Object.entries(TAGGED[type]));
+    return { s: payload ? `${variant}(${expr(payload, d - 1).s})` : variant, p: 9 };
+  };
+  // `value?`. The parser needs the parentheses in `(f()?) > 3`.
+  const propagate = (d) => {
+    const from = [...visible(fn.ret).map((v) => () => v.name), ...callable(fn.ret).map((f) => () => call(f, d).s)];
+    return from.length ? { s: `(${pick(from)()}?)`, p: 9 } : null;
+  };
+
   function expr(type, d) {
+    if (TAGGED[type]) return tagged(type, d);
     const names = visible(type);
     if (d <= 0) {
       if (names.length && chance(0.75)) return { s: pick(names).name, p: 9 };
       if (type === 'int') return literal();
       if (type === 'float') return { s: pick(DOUBLES), p: 9 };
       if (type === 'string') return { s: `"${pick(STRINGS)}"`, p: 9 };
+      if (enums[type]) return { s: `${type}.${pick(enums[type])}`, p: 9 };
       if (chance(0.3)) return { s: chance(0.5) ? 'true' : 'false', p: 9 };
       return { s: `${at(expr('int', 0), 6)} ${pick(['<', '>=', '!='])} ${at(expr('int', 0), 6)}`, p: 5 };
     }
@@ -105,6 +138,15 @@ export function generate(seed, dialect) {
       const e = { s: `${at(expr('bool', d - 1), 1)} ? ${at(expr(type, d - 1), 1)} : ${at(expr(type, d - 1), 1)}`, p: 0 };
       arms--;
       return e;
+    }
+    if (enums[type]) return expr(type, 0);
+    if (type === 'int' && (fn?.ret === 'Option<int>' || fn?.ret === 'Result<int,string>') && chance(0.15)) {
+      const e = propagate(d);
+      if (e) return e;
+    }
+    if (type === 'bool' && Object.keys(enums).length && chance(0.15)) {
+      const t = pick(Object.keys(enums));
+      return { s: `${at(expr(t, d - 1), 6)} ${pick(['==', '!='])} ${at(expr(t, d - 1), 6)}`, p: 5 };
     }
     if (type === 'int') {
       if (k < 34) return expr('int', 0);
@@ -171,11 +213,15 @@ export function generate(seed, dialect) {
     // ternary, `if (a ? b : c) {`, so move such a condition into an argument.
     return c.includes('?') ? `And(true, ${c})` : c;
   };
-  const type = () => (full && chance(0.32) ? pick(['float', 'string']) : chance(0.72) ? 'int' : 'bool');
+  const type = () => (Object.keys(enums).length && chance(0.15) ? pick(Object.keys(enums)) : full && chance(0.32) ? pick(['float', 'string']) : chance(0.72) ? 'int' : 'bool');
+  const anyType = () => (full && chance(0.15) ? pick(Object.keys(TAGGED)) : type());
+  // An enum value can't be printed, but its comparison with a variant can.
+  const printable = (t, d) => (enums[t] ? `${at(expr(t, d), 6)} == ${t}.${pick(enums[t])}` : expr(t, d).s);
   const print = () => {
-    const objects = visible('object');
+    // The frontend prints no object with an enum field.
+    const objects = visible('object').filter((v) => v.class.fields.every((f) => !enums[f.type]));
     if (objects.length && chance(0.25)) return emit(`stdio.println(${pick(objects).name});`);
-    const what = chance(0.12) ? `"${pick(STRINGS)}"` : expr(type(), 3).s;
+    const what = chance(0.12) ? `"${pick(STRINGS)}"` : printable(type(), 3);
     emit(`stdio.${chance(0.85) ? 'println' : 'print'}(${what});`);
   };
   const block = (head, body) => {
@@ -190,8 +236,8 @@ export function generate(seed, dialect) {
   };
   const declare = (t, value, writable) => {
     const old = full && chance(0.08) ? visible(t).filter((v) => v.depth < indent && !v.name.includes('.')) : [];
-    const name = old.length ? pick(old).name : fresh({ int: 'n', bool: 'b', float: 'x', string: 's' }[t]);
-    const form = full && chance(0.5) ? (writable ? 'let mut' : 'let') : `let ${t}`;
+    const name = old.length ? pick(old).name : fresh({ int: 'n', bool: 'b', float: 'x', string: 's' }[t] ?? (enums[t] ? 'e' : 'r'));
+    const form = full && !TAGGED[t] && chance(0.5) ? (writable ? 'let mut' : 'let') : `let ${t}`;
     emit(`${form} ${name} = ${value};`);
     vars.push({ name, type: t, writable, depth: indent });
   };
@@ -226,6 +272,62 @@ export function generate(seed, dialect) {
     };
     if (full && chance(0.25)) more(`else if ${condition()}`);
     if (chance(0.5)) more('else');
+  }
+
+  // `match` on any type that has patterns. Every match covers all values.
+  function match(d) {
+    const t = pick(['int', 'bool', ...Object.keys(enums), ...Object.keys(enums), ...Object.keys(TAGGED)]);
+    const subject = expr(t, TAGGED[t] ? 0 : 2);
+    // A constructor needs a known type, so match on a variable or a call.
+    let text = subject.s;
+    if (TAGGED[t] && !visible(t).some((v) => v.name === text)) {
+      const fs = callable(t);
+      if (fs.length) text = call(pick(fs), 2).s;
+      else {
+        text = fresh('r');
+        emit(`let ${t} ${text} = ${expr(t, 2).s};`);
+        vars.push({ name: text, type: t, writable: true, depth: indent });
+      }
+    }
+    emit(`match ${text} over`);
+    indent++;
+    const arm = (pattern, bound, guarded) => {
+      const scope = vars;
+      vars = [...vars];
+      if (bound) vars.push({ ...bound, writable: false, depth: indent + 1 });
+      const c = guarded ? expr('bool', 1).s : '';
+      const guard = guarded ? ` when ${c.includes('?') ? `And(true, ${c})` : c}` : '';
+      block(`on ${pattern}${guard} ->`, () => {
+        some(1 + below(2), d - 1);
+        if (loopDepth > 0 && chance(0.25)) emit(chance(0.5) ? 'continue;' : 'break;');
+        else if (loopDepth === 0 && chance(0.12)) giveBack();
+      });
+      vars = scope;
+    };
+    const wild = () => {
+      const name = chance(0.5) ? fresh('m') : null;
+      arm(name ?? '_', name && { name, type: t }, false);
+    };
+    if (t === 'int') {
+      const values = [...new Set(Array.from({ length: 1 + below(3) }, () => below(8)))];
+      for (const v of values) arm(`${v}`, null, chance(0.2));
+      if (chance(0.3)) { const name = fresh('m'); arm(name, { name, type: t }, true); }
+      wild();
+    } else {
+      const patterns = enums[t]?.map((v) => [`${t}.${v}`, null])
+        ?? (t === 'bool' ? [['true', null], ['false', null]] : Object.entries(TAGGED[t]));
+      const all = chance(0.5) ? patterns : [...patterns].reverse();
+      const last = chance(0.3) ? 1 : 0;
+      for (const [variant, payload] of all.slice(0, all.length - last)) {
+        for (const guarded of chance(0.3) ? [true, false] : [false]) {
+          const name = payload && chance(0.8) ? fresh('m') : null;
+          arm(payload ? `${variant}(${name ?? '_'})` : variant, name && { name, type: payload }, guarded);
+        }
+      }
+      if (last) wild();
+    }
+    indent--;
+    emit('end');
   }
 
   function loop(d, first = false) {
@@ -276,14 +378,15 @@ export function generate(seed, dialect) {
       return emit(targets.length ? `${pick(targets).name} = ${expr('int', 3).s};` : 'if false { break; }');
     }
     if (classes.length && chance(0.15)) return declareObject();
+    if (full && d > 0 && chance(0.12)) return match(d);
     const k = below(100);
     if (k < 24) return print();
     if (k < 46) {
-      const t = type();
+      const t = anyType();
       const targets = visible(t, true);
       if (targets.length) return emit(`${pick(targets).name} = ${expr(t, 3).s};`);
     }
-    if (k < 62) { const t = type(); return declare(t, expr(t, 3).s, chance(0.7)); }
+    if (k < 62) { const t = anyType(); return declare(t, expr(t, 3).s, chance(0.7)); }
     if (k < 68) {
       const fs = funcs.filter((f) => f.cost * mult + cost < BUDGET);
       if (fs.length) return emit(`${call(pick(fs), 2).s};`);
@@ -315,18 +418,21 @@ export function generate(seed, dialect) {
       // Print what the function computed, so a wrong value can't go unseen.
       if (f.name === 'main' || chance(0.5)) {
         for (const v of [...visible('int'), ...visible('bool'), ...visible('float'), ...visible('string')]) { cost += mult; emit(`stdio.println(${v.name});`); }
+        for (const t of Object.keys(enums)) for (const v of visible(t)) { cost += mult; emit(`stdio.println(${v.name} == ${t}.${pick(enums[t])});`); }
       }
       if (f.ret !== 'void') giveBack();
     });
     f.cost = cost;
   };
   const DEFAULTS = { int: () => literal().s, bool: () => pick(['true', 'false']), float: () => pick(DOUBLES), string: () => `"${pick(STRINGS)}"` };
+  const initial = (t) => (enums[t] ? `${t}.${pick(enums[t])}` : DEFAULTS[t]());
   const defineClass = () => {
     const c = { name: `C${classes.length}`, params: [], methods: [], cost: 1 };
     c.fields = Array.from({ length: 1 + below(5) }, (_, i) => ({ name: `f${i}`, type: type() }));
     c.params = Array.from({ length: below(4) }, type);
     lines.push(`define class ${c.name} as`);
-    for (const f of c.fields) lines.push(`    pub let ${f.type} ${f.name} = ${DEFAULTS[f.type]()};`);
+    for (const f of c.fields) lines.push(`    pub let ${f.type} ${f.name} = ${initial(f.type)};`);
+    fn = { name: 'constructor', ret: 'void' };
     indent = 1; names = 0; cost = 1; mult = 1; loopDepth = 0; vars = [];
     const sig = c.params.map((t) => {
       const name = fresh('p');
@@ -342,8 +448,8 @@ export function generate(seed, dialect) {
     c.cost = cost;
     const methods = [];
     for (let i = below(3); i >= 0; i--) {
-      const params = Array.from({ length: below(3) }, type);
-      const m = { name: `m${i}`, params, ret: type() };
+      const params = Array.from({ length: below(3) }, anyType);
+      const m = { name: `m${i}`, params, ret: anyType() };
       define(m, params, 1 + below(2), c);
       methods.push(m);
     }
@@ -352,11 +458,19 @@ export function generate(seed, dialect) {
     classes.push(c);
   };
 
+  if (full) {
+    for (let i = below(3); i > 0; i--) {
+      const name = `E${i}`;
+      const variants = Array.from({ length: 1 + below(4) }, (_, v) => `V${v}`);
+      lines.push(`define enum ${name} as`, ...variants.map((v) => `    ${v}`), 'end', '');
+      enums[name] = variants;
+    }
+  }
   const count = 1 + below(4);
   for (let i = 0; i < count; i++) {
     if (full && classes.length < 2 && chance(0.35)) defineClass();
-    const params = Array.from({ length: below(4) }, type);
-    const f = { name: `f${i}`, params, ret: full && chance(0.15) ? 'void' : type() };
+    const params = Array.from({ length: below(4) }, anyType);
+    const f = { name: `f${i}`, params, ret: full && chance(0.15) ? 'void' : anyType() };
     define(f, params, 1 + below(5));
     lines.push('');
     funcs.push(f);

@@ -1,7 +1,7 @@
 //! atto-source.c: checked typed IR -> portable C11.
 //!
-//! Scope: closed programs (`int`, `bool`, `double`, `string`, classes, functions, `if`,
-//! loops, `stdio.print`/`println` of those types and string literals). Every other
+//! Scope: closed programs (`int`, `bool`, `double`, `string`, classes, enums,
+//! `Option` and `Result`, functions, `if`, `match`, loops, `stdio.print`/`println` of those types and string literals). Every other
 //! construct is rejected with `E_C_UNSUPPORTED`; nothing is approximated.
 //!
 //! Emitted-C contract (see `docs/C_CONTRACT.md`):
@@ -125,14 +125,24 @@ pub fn compile_reference_wasm(source: &str) -> R<Vec<u8>> {
 fn cty(t: Type) -> R<&'static str> {
     match t {
         Type::Int => Ok("int64_t"),
-        Type::Bool => Ok("int32_t"),
+        // An enum value is the position of its variant.
+        Type::Bool | Type::Enum(_) => Ok("int32_t"),
         Type::Float => Ok("double"),
         Type::Str => Ok("atto_str"),
         Type::Class(_) => Ok("atto_slot *"),
+        t if tagged(t) => Ok("atto_slot *"),
         Type::Void => Ok("void"),
         other => Err(unsupported(format!("values of type {other:?}"))),
     }
 }
+
+/// `Option` and `Result` values: an object with the variant's tag in its first
+/// slot and the payload, if any, in its second. They never change once built.
+fn tagged(t: Type) -> bool {
+    matches!(t, Type::OptionInt | Type::ResultIntStr | Type::OptionResultIntStr)
+}
+const TAG: u32 = 0;
+const PAYLOAD: u32 = FIELD_BYTES;
 
 /// Initializer for a local or temporary; `atto_str` is a struct.
 fn zero(c: &str) -> &'static str {
@@ -162,10 +172,11 @@ const FIELD_BYTES: u32 = 8;
 fn field(obj: &str, offset: u32, t: Type) -> R<String> {
     let member = match t {
         Type::Int => "i",
-        Type::Bool => "b",
+        Type::Bool | Type::Enum(_) => "b",
         Type::Float => "d",
         Type::Str => "s",
         Type::Class(_) => "o",
+        t if tagged(t) => "o",
         other => return Err(unsupported(format!("a field of type {other:?}"))),
     };
     if offset % FIELD_BYTES != 0 {
@@ -227,7 +238,7 @@ impl Uses {
     fn note(&mut self, t: Type) {
         self.doubles |= t == Type::Float;
         self.strings |= t == Type::Str;
-        self.objects |= matches!(t, Type::Class(_));
+        self.objects |= matches!(t, Type::Class(_)) || tagged(t);
     }
 }
 
@@ -431,6 +442,40 @@ impl<'p> FnCx<'p> {
                 let o = self.atom(obj)?;
                 let t = self.temp(e.ty)?;
                 self.line(&format!("{t} = {};", field(&o, *offset, e.ty)?));
+                t
+            }
+            TExpr::EnumVal(ordinal) => format!("{ordinal}"),
+            // `tmp` is a scratch local for the Wasm emitter only. Like the
+            // guest Wasm, take the memory before evaluating the payload.
+            TExpr::AdtNew { tag, payload, .. } if tagged(e.ty) => {
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = atto_object(2);"));
+                self.line(&format!("{} = {tag};", field(&t, TAG, Type::Bool)?));
+                if let Some(payload) = payload {
+                    let x = self.atom(payload)?;
+                    self.line(&format!("{} = {x};", field(&t, PAYLOAD, payload.ty)?));
+                }
+                t
+            }
+            TExpr::AdtIs { obj, tag } => {
+                let o = self.atom(obj)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = ({} == {tag});", field(&o, TAG, Type::Bool)?));
+                t
+            }
+            TExpr::AdtPayload(obj) => {
+                let o = self.atom(obj)?;
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {};", field(&o, PAYLOAD, e.ty)?));
+                t
+            }
+            // `value?`: on None or Err, return it from this function as it is.
+            TExpr::AdtPropagate { source, success_tag, .. } => {
+                self.uses.note(source.ty);
+                let o = self.atom(source)?;
+                self.line(&format!("if ({} != {success_tag}) return {o};", field(&o, TAG, Type::Bool)?));
+                let t = self.temp(e.ty)?;
+                self.line(&format!("{t} = {};", field(&o, PAYLOAD, e.ty)?));
                 t
             }
             // `tmp` is a scratch local for the Wasm emitter only.

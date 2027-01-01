@@ -63,7 +63,10 @@ console.log(`# clang: ${must(clang, ['--version']).stdout.split('\n')[0]}`);
 console.log(`# cc: ${cc} (${must(cc, ['--version']).stdout.split('\n')[0]})`);
 
 // Programs that reach a limit the two backends set differently.
-const DIFFERENT_LIMITS = { panic_string_memory: 'its string memory is larger than 1 MiB' };
+const DIFFERENT_LIMITS = {
+  panic_option_memory: 'it allows 65,535 Option values and then exits with 1, without a panic',
+  panic_string_memory: 'its string memory is larger than 1 MiB',
+};
 const TRAPS = new Set(['SIGILL', 'SIGTRAP']);
 const count = { passed: 0, failed: 0, unsupported: 0 };
 const report = (kind, text) => { count[kind]++; console.log(`${kind} ${text}`); };
@@ -93,7 +96,8 @@ try {
       const ll = join(work, `${name}.ll`);
       const refExe = join(work, `${name}-llvm`);
       writeFileSync(ll, ir.stdout);
-      must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll, join(ref, 'NativeStringRegion.c'),
+      must(clang, ['-Wno-override-module', '-O2', '-pthread', '-I', ref, ll,
+        join(ref, 'NativeStringRegion.c'), join(ref, 'NativeRecordRegion.c'),
         join(root, 'tests', 'support', 'llvm_trap_flush.c'), '-o', refExe]);
       const want = run(refExe, []);
 
